@@ -1,0 +1,231 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import type { CheckEntry, CheckStage, ClientEvent } from "../../shared/protocol";
+
+type Filter = "all" | "attention";
+
+export function CheckerPanel({ checks, send }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const ordered = useMemo(() => {
+    const list = [...checks].reverse();
+    // Waiting items always first.
+    list.sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting"));
+    return filter === "all" ? list : list.filter((c) => c.status === "waiting" || c.status === "denied");
+  }, [checks, filter]);
+
+  const counts = useMemo(
+    () => ({
+      allowed: checks.filter((c) => c.status === "allowed").length,
+      denied: checks.filter((c) => c.status === "denied").length,
+      waiting: checks.filter((c) => c.status === "waiting").length,
+    }),
+    [checks],
+  );
+
+  return (
+    <>
+      <div className="panel-head">
+        <h2>Checker</h2>
+        <div className="segmented" role="tablist">
+          {(["all", "attention"] as const).map((f) => (
+            <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
+              {f === "all" ? "All" : "Attention"}
+              {filter === f && <motion.i layoutId="seg" className="seg-bg" />}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="checker-stats">
+        <Stat label="allowed" value={counts.allowed} tone="green" />
+        <Stat label="waiting" value={counts.waiting} tone="amber" />
+        <Stat label="denied" value={counts.denied} tone="red" />
+      </div>
+      <div className="check-list">
+        {ordered.length === 0 && (
+          <div className="empty">
+            <p className="empty-title">{filter === "all" ? "Nothing reviewed yet" : "All clear"}</p>
+            <p className="muted">
+              Every action the agent wants to take passes fixed rules, then this independent checker. It only sees your messages and the action, never
+              what the agent read.
+            </p>
+          </div>
+        )}
+        <AnimatePresence initial={false}>
+          {ordered.map((c) => (
+            <CheckCard key={c.id} entry={c} send={send} />
+          ))}
+        </AnimatePresence>
+      </div>
+    </>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone: string }) {
+  return (
+    <div className={`stat stat-${tone}`}>
+      <motion.b key={value} initial={{ y: -6, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
+        {value}
+      </motion.b>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+const STAGES: CheckStage[] = ["policy", "checker", "human"];
+const STAGE_LABEL: Record<CheckStage, string> = { policy: "Rules", checker: "Checker", human: "You" };
+
+function CheckCard({ entry, send }: { entry: CheckEntry; send: (ev: ClientEvent) => boolean }) {
+  const [expanded, setExpanded] = useState(entry.status === "waiting");
+  const reached = STAGES.indexOf(entry.stage);
+
+  useEffect(() => {
+    if (entry.status === "waiting") setExpanded(true);
+  }, [entry.status]);
+
+  return (
+    <motion.article
+      layout
+      className={`check check-${entry.status}`}
+      initial={{ opacity: 0, y: -12, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.96 }}
+      transition={{ type: "spring", stiffness: 340, damping: 30 }}
+    >
+      <button className="check-head" onClick={() => setExpanded((e) => !e)} aria-expanded={expanded}>
+        <StatusIcon status={entry.status} />
+        <div className="check-title">
+          <div className="check-tool">
+            <span>{entry.tool}</span>
+            {entry.risk && <span className={`risk risk-${entry.risk}`}>{entry.risk}</span>}
+          </div>
+          <code className="check-summary">{entry.summary}</code>
+        </div>
+        <time className="muted small">{new Date(entry.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+      </button>
+
+      <div className="pipeline" aria-label="Review stages">
+        {STAGES.map((s, i) => {
+          const state =
+            i < reached ? "done" : i === reached ? (entry.status === "reviewing" || entry.status === "waiting" ? "active" : entry.status) : "skip";
+          return (
+            <div key={s} className={`stage stage-${state}`}>
+              <span className="stage-dot" />
+              <span>{STAGE_LABEL[s]}</span>
+              {i < STAGES.length - 1 && <span className="stage-line" />}
+            </div>
+          );
+        })}
+      </div>
+
+      <p className="check-reason">{entry.reason}</p>
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div className="check-detail" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
+            <pre className="mono">{entry.detail}</pre>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {entry.status === "waiting" && (
+        <div className="approve-row">
+          {entry.expiresAt && <Countdown until={entry.expiresAt} />}
+          <button className="btn btn-ghost" autoFocus onClick={() => send({ type: "approval", id: entry.id, decision: "deny" })}>
+            Deny
+          </button>
+          <HoldToApprove onConfirm={() => send({ type: "approval", id: entry.id, decision: "allow" })} />
+        </div>
+      )}
+    </motion.article>
+  );
+}
+
+/** Approval needs a deliberate press-and-hold, so a stray tap or keystroke can't approve. */
+function HoldToApprove({ onConfirm }: { onConfirm: () => void }) {
+  const HOLD_MS = 900;
+  const [progress, setProgress] = useState(0);
+  const raf = useRef<number>(0);
+  const started = useRef<number | null>(null);
+  const done = useRef(false);
+
+  const tick = (t: number) => {
+    if (started.current === null) started.current = t;
+    const p = Math.min(1, (t - started.current) / HOLD_MS);
+    setProgress(p);
+    if (p >= 1) {
+      if (!done.current) {
+        done.current = true;
+        navigator.vibrate?.(30);
+        onConfirm();
+      }
+      return;
+    }
+    raf.current = requestAnimationFrame(tick);
+  };
+
+  const start = () => {
+    if (done.current) return;
+    started.current = null;
+    raf.current = requestAnimationFrame(tick);
+  };
+  const cancel = () => {
+    cancelAnimationFrame(raf.current);
+    if (!done.current) setProgress(0);
+  };
+
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+
+  return (
+    <button
+      className="btn btn-approve"
+      onPointerDown={start}
+      onPointerUp={cancel}
+      onPointerLeave={cancel}
+      onPointerCancel={cancel}
+      onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if ((e.key === " " || e.key === "Enter") && !e.repeat) start();
+      }}
+      onKeyUp={cancel}
+      aria-label="Hold to approve"
+    >
+      <span className="hold-fill" style={{ transform: `scaleX(${progress})` }} />
+      <span className="hold-label">{progress > 0 && progress < 1 ? "Keep holding..." : "Hold to approve"}</span>
+    </button>
+  );
+}
+
+function Countdown({ until }: { until: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.max(0, until - now);
+  const m = Math.floor(left / 60000);
+  const s = Math.floor((left % 60000) / 1000);
+  return (
+    <span className="countdown muted small" title="Denied automatically when the timer runs out">
+      {m}:{String(s).padStart(2, "0")}
+    </span>
+  );
+}
+
+function StatusIcon({ status }: { status: CheckEntry["status"] }) {
+  return (
+    <span className={`status-icon si-${status}`} aria-label={status}>
+      {status === "allowed" && (
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+          <motion.path d="m5 12 5 5 9-10" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.35 }} />
+        </svg>
+      )}
+      {status === "denied" && (
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+          <motion.path d="M6 6l12 12M18 6 6 18" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.35 }} />
+        </svg>
+      )}
+      {status === "waiting" && <span className="si-pulse">!</span>}
+      {status === "reviewing" && <span className="si-spin" />}
+    </span>
+  );
+}
