@@ -1,0 +1,12 @@
+# Optional: lets the HomeWarden agent run commands as root without a password.
+# Every command still passes the rules, the checker and (for risky ones) your approval,
+# but with root the agent can technically read anything on this LXC, including
+# /etc/homewarden/homewarden.env. Prefer a narrow list of commands over ALL.
+#
+# Install:   install -m 0440 deploy/sudoers.example /etc/sudoers.d/homewarden && visudo -c
+#
+# Narrow (recommended): only what you actually need, e.g.
+# homewarden ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/systemctl, /usr/bin/docker
+#
+# Broad (full admin):
+# homewarden ALL=(ALL:ALL) NOPASSWD: ALL

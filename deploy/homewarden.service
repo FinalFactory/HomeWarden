@@ -1,0 +1,28 @@
+[Unit]
+Description=HomeWarden - supervised homelab admin agent
+Documentation=https://git.finalfactory.de/FinalFactory/HomeWarden
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=homewarden
+Group=homewarden
+WorkingDirectory=/opt/homewarden
+EnvironmentFile=/etc/homewarden/homewarden.env
+ExecStart=/usr/bin/node /opt/homewarden/dist/server/index.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# Moderate hardening. The agent is meant to administer the machine (optionally via sudo),
+# so the filesystem is not made read-only and NoNewPrivileges is left off.
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+RestrictSUIDSGID=false
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
