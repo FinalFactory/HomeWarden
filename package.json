@@ -2,14 +2,18 @@
   "name": "homewarden",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted homelab admin agent: chat, live document diffs, and an independent checker agent that gates every action.",
+  "license": "MIT",
+  "author": "Final Factory",
+  "homepage": "https://github.com/FinalFactory/HomeWarden#readme",
+  "bugs": "https://github.com/FinalFactory/HomeWarden/issues",
+  "description": "Self-hosted homelab admin agent: chat, live document diffs, and an independent checker that gates every action.",
   "type": "module",
   "engines": {
     "node": ">=22.12"
   },
   "repository": {
     "type": "git",
-    "url": "https://git.finalfactory.de/FinalFactory/HomeWarden.git"
+    "url": "https://github.com/FinalFactory/HomeWarden.git"
   },
   "scripts": {
     "dev:server": "tsx watch --env-file=.env src/server/index.ts",

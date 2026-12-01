@@ -1,0 +1,10 @@
+#!/bin/sh
+# HomeWarden guard: the private history (with .agents/mind/private/) must never reach GitHub.
+# scripts/publish-github.sh pushes a filtered copy instead and installs this hook.
+case "$2" in
+  *github.com*)
+    echo "Direct pushes to GitHub are blocked in this checkout. Use scripts/publish-github.sh --push." >&2
+    exit 1
+    ;;
+esac
+exit 0

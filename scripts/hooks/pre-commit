@@ -1,0 +1,21 @@
+#!/bin/sh
+# Blocks commits whose staged changes contain secrets (gitleaks, rules in .gitleaks.toml).
+# Enable once per clone:  git config core.hooksPath scripts/hooks
+# Uses a local gitleaks if installed, otherwise the pinned Docker image.
+set -eu
+
+image=zricethezav/gitleaks:v8.21.2
+root=$(git rev-parse --show-toplevel)
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner --config "$root/.gitleaks.toml" "$root"
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  # Git for Windows: hand Docker a Windows path and stop MSYS from rewriting /repo.
+  host_root=$(cd "$root" && (pwd -W 2>/dev/null || pwd))
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$host_root:/repo" "$image" \
+    git --pre-commit --staged --redact --no-banner --config /repo/.gitleaks.toml /repo
+else
+  echo "pre-commit: no secret scan possible (install gitleaks or start Docker)." >&2
+  echo "pre-commit: to commit anyway after checking the diff yourself: git commit --no-verify" >&2
+  exit 1
+fi

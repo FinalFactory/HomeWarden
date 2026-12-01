@@ -1,0 +1,11 @@
+# Secret scanning (gitleaks 8.21): the default rules plus the known non-secrets below.
+# Used by scripts/hooks/pre-commit and the CI "secrets" job. Allowlist exact lines, never whole files.
+title = "HomeWarden"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known non-secrets"
+regexTarget = "line"
+regexes = []
