@@ -1,6 +1,6 @@
 [Unit]
 Description=HomeWarden - supervised homelab admin agent
-Documentation=https://git.finalfactory.de/FinalFactory/HomeWarden
+Documentation=https://github.com/FinalFactory/HomeWarden
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
@@ -18,6 +18,9 @@ UMask=0077
 # Moderate hardening. The agent is meant to administer the machine (optionally via sudo),
 # so the filesystem is not made read-only and NoNewPrivileges is left off.
 PrivateTmp=true
+# The env file with the gateway token: systemd reads it before starting the service, the
+# service and the agent cannot see the directory, not even through sudo (same mount namespace).
+InaccessiblePaths=/etc/homewarden
 ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectClock=true

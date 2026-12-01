@@ -1,0 +1,30 @@
+# Example Traefik file-provider route for HomeWarden behind an internal reverse proxy.
+# Replace the host name, the backend IP and the certResolver with your own.
+# In homewarden.env set:
+#   HW_PUBLIC_ORIGIN=https://homewarden.example.lan
+#   HW_HOST=<this LXC's IP>
+#   HW_TRUSTED_PROXY=<Traefik's IP>
+#   HW_TAILSCALE_ALLOWED_LOGINS=        (leave empty: the header is client-controlled here)
+http:
+  routers:
+    homewarden:
+      rule: "Host(`homewarden.example.lan`)"
+      entryPoints: https
+      service: homewarden
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - homewarden-headers
+        # - internal-only        # an ipAllowList for your LAN/tailnet ranges, if you have one
+
+  middlewares:
+    homewarden-headers:
+      headers:
+        customRequestHeaders:
+          Tailscale-User-Login: ""   # empty value removes the header before it reaches HomeWarden
+
+  services:
+    homewarden:
+      loadBalancer:
+        servers:
+          - url: "http://10.0.0.50:8787"

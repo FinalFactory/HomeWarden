@@ -1,7 +1,8 @@
 # Optional: lets the HomeWarden agent run commands as root without a password.
 # Every command still passes the rules, the checker and (for risky ones) your approval,
 # but with root the agent can technically read anything on this LXC, including
-# /etc/homewarden/homewarden.env. Prefer a narrow list of commands over ALL.
+# HomeWarden's data directory. (The env file is hidden from the service by systemd, but
+# root can get around that.) Prefer a narrow list of commands over ALL.
 #
 # Install:   install -m 0440 deploy/sudoers.example /etc/sudoers.d/homewarden && visudo -c
 #
