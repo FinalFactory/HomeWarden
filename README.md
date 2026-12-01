@@ -13,22 +13,43 @@ watch every file it changes as a live diff, and approve what matters with a pres
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/finalfactory)
 
-[How it works](#how-it-works) · [Security model](#security-model) · [Install](#install-on-a-proxmox-lxc-debian-1213) · [Chats](#chats) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Development](#development)
+[Features](#features) · [How it works](#how-it-works) · [Security model](#security-model) · [Install](#install-on-a-proxmox-lxc-debian-1213) · [Chats](#chats) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Development](#development)
+
+<br>
+
+<img src="./docs/screenshots/dashboard.png" alt="HomeWarden dashboard: the chat on the left, a live diff of the file the agent edited in the middle, and the checker on the right with a Home Assistant restart waiting for approval" width="100%">
+
+<sub>Chat · live documents · checker. The restart waits for you: the checker saw that you asked for the automation, not for a restart.<br>All screenshots come from the built-in demo with sample data (`npm run demo`).</sub>
 
 </div>
 
----
+## Features
 
-```
-┌──────────────┬────────────────────────┬──────────────────┐
-│  Chat        │  Live documents        │  Checker         │
-│  (worker)    │  animated diffs of     │  rules → checker │
-│  tools +     │  every file the agent  │  → you           │
-│  internet    │  changes               │  allow/deny/ask  │
-└──────────────┴────────────────────────┴──────────────────┘
-```
+- **Three panels, one screen**: the chat, a live diff of every file the agent touches, and the checker with every decision and its reason. On a phone they become tabs, with a badge and a toast when the agent waits for you.
+- **Three gates before anything runs**: fixed rules, then a separate checker model that only sees your messages and the proposed action, then you. Approving takes a press-and-hold, and an unanswered request is denied when its timer runs out.
+- **Secrets without exposure**: you give an API key or password through a dedicated card. The agent writes it into the right file but never sees the value, and HomeWarden hides it from tool output.
+- **Your hosts over SSH**: Proxmox hosts and LXCs, Linux servers, Unraid, Home Assistant OS and other devices, each with ready-made setup steps and a pinned host key.
+- **Several chats side by side**, each with its own agent session, history and cost.
+- **Passkey-only login**, enrollment codes for new devices, and an audit log of every decision.
 
-On a phone, the three panels become tabs, with a badge and an approval toast when the agent waits for you.
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/secret-request.png" alt="The agent asks for a restic password: a card with the name filled in and a field for the value"></td>
+    <td width="50%"><img src="./docs/screenshots/hosts.png" alt="Settings, Hosts: four machines with their type, login and state"></td>
+  </tr>
+  <tr>
+    <td><sub><b>The agent asks for a secret.</b> The name is set; you only paste the value. It goes into <code>/etc/restic/env</code> on pve1, and the agent never reads it.</sub></td>
+    <td><sub><b>Hosts.</b> Each machine gets setup steps for its type, and its host key is pinned before the agent may connect.</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/screenshots/phone-approval.png" alt="Phone layout: the checker tab with an action waiting for approval" width="300"></td>
+    <td align="center"><img src="./docs/screenshots/login.png" alt="Passkey sign-in screen"></td>
+  </tr>
+  <tr>
+    <td><sub><b>On a phone.</b> Approve or deny from anywhere; the countdown denies automatically.</sub></td>
+    <td><sub><b>Passkeys only.</b> No passwords; new devices join with a one-time code.</sub></td>
+  </tr>
+</table>
 
 **You need:** a Proxmox LXC or any Debian 12/13 machine (Node 22 is installed for you), an Anthropic-compatible endpoint reachable through `ANTHROPIC_BASE_URL` with a bearer token (`ANTHROPIC_AUTH_TOKEN`, for example your own LLM gateway), HTTPS in front of the dashboard (a reverse proxy or `tailscale serve`), and a phone or computer with passkey support.
 
@@ -192,6 +213,18 @@ npm run typecheck && npm test
 npm run build && npm start
 ```
 
+### Demo
+
+To click through the dashboard without a gateway, passkeys or hosts:
+
+```bash
+npm install && npm run build
+npm run demo                  # http://127.0.0.1:8790, signed in, sample chats, diffs and checks
+npm run demo -- --signed-out  # the passkey login screen
+```
+
+The demo serves the real dashboard with made-up data (`scripts/demo/server.ts`). No agent runs, nothing is saved, and it listens on loopback only. Approvals, secret cards and new messages react, so you can try the flow. The screenshots above come from it.
+
 ## Layout
 
 ```
@@ -202,7 +235,8 @@ src/server/        Fastify server
 src/shared/        protocol types shared by server and web
 src/web/           React dashboard (motion animations)
 deploy/            install.sh, systemd unit, sudoers example, Traefik example
-scripts/           git hooks, publishing helper
+scripts/           git hooks, publishing helper, demo server
+docs/screenshots/  README images (taken from the demo)
 test/              vitest unit tests
 ```
 
