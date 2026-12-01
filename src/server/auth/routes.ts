@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   generateAuthenticationOptions,
@@ -10,6 +9,7 @@ import {
 } from "@simplewebauthn/server";
 import { z } from "zod";
 import type { Config } from "../config.js";
+import { CeremonyStore, type Ceremony } from "./ceremonies.js";
 import type { JsonLines } from "../store.js";
 import type { EnrollmentCodes } from "./enroll.js";
 import type { PasskeyStore } from "./passkeys.js";
@@ -26,13 +26,6 @@ declare module "fastify" {
   }
 }
 
-interface Ceremony {
-  kind: "register" | "login";
-  challenge: string;
-  expiresAt: number;
-  enrollCode?: string;
-  deviceName?: string;
-}
 
 export interface AuthDeps {
   config: Config;
@@ -46,7 +39,7 @@ const authRateLimit = { rateLimit: { max: 10, timeWindow: "1 minute" } };
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   const { config, passkeys, sessions, enroll, audit } = deps;
-  const ceremonies = new Map<string, Ceremony>();
+  const ceremonies = new CeremonyStore();
 
   const cookieOpts = {
     path: "/",
@@ -56,11 +49,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
   };
 
   function startCeremony(reply: FastifyReply, c: Ceremony): void {
-    const now = Date.now();
-    for (const [k, v] of ceremonies) if (v.expiresAt < now) ceremonies.delete(k);
-    if (ceremonies.size > 100) ceremonies.clear(); // bounded memory under abuse
-    const id = crypto.randomBytes(24).toString("base64url");
-    ceremonies.set(id, c);
+    const id = ceremonies.start(c);
     reply.setCookie(CEREMONY_COOKIE, id, { ...cookieOpts, maxAge: CEREMONY_TTL_MS / 1000 });
   }
 
@@ -69,10 +58,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     const id = req.cookies[CEREMONY_COOKIE];
     reply.clearCookie(CEREMONY_COOKIE, cookieOpts);
     if (!id) return null;
-    const c = ceremonies.get(id);
-    ceremonies.delete(id);
-    if (!c || c.kind !== kind || c.expiresAt < Date.now()) return null;
-    return c;
+    return ceremonies.take(id, kind);
   }
 
   function startSession(req: FastifyRequest, reply: FastifyReply, credentialId: string, deviceName: string): void {
