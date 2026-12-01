@@ -293,6 +293,13 @@ textarea:focus {
   overflow: hidden;
 }
 
+/* Out of the grid flow, so the login card stays centered. */
+.aurora {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .aurora span {
   position: absolute;
   width: 520px;
@@ -443,6 +450,7 @@ textarea:focus {
   border: 1px solid var(--border);
   min-width: 120px;
   overflow: hidden;
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -2371,6 +2379,28 @@ select:focus {
 
   .brand span {
     display: none;
+  }
+
+  /* Small phones: keep the status label on one line next to all five buttons. */
+  @media (max-width: 380px) {
+    .topbar {
+      gap: 8px;
+    }
+
+    .topbar-actions {
+      gap: 0;
+    }
+
+    .topbar .icon-btn {
+      width: 30px;
+    }
+
+    .status {
+      min-width: 0;
+      flex-shrink: 0;
+      gap: 6px;
+      padding: 5px 10px 5px 8px;
+    }
   }
 
   .panels {
