@@ -2,7 +2,7 @@
 > Always-loaded. Everything else is on-demand. Update TOC when files change.
 
 ## Current Focus
-- [2026-12-01] Public GitHub release: schmidt-florian/HomeWarden, MIT, Ko-fi link, published only via `scripts/publish-github.sh --push` (strips `private/`). gitleaks pre-commit hook (`git config core.hooksPath scripts/hooks`) and CI secret scan.
+- [2026-12-01] Public GitHub release: FinalFactory/HomeWarden, MIT, Ko-fi link, published only via `scripts/publish-github.sh --push` (strips `private/`). gitleaks pre-commit hook (`git config core.hooksPath scripts/hooks`) and CI secret scan.
 - [2026-12-01] Secrets in chat: live-verified on the test install (place_secret through canUseTool, 0600 + sealed, Bash output redacted). Not yet tried: remote `host:/path` placement, the browser flow by hand.
 - [2026-11-28] Live on the owner's test install (details in `private/deployment.md`). Next: owner adds first hosts; verify setup script on Debian/Alpine, HAOS add-on and Unraid flows on real hosts.
 - [2026-11-28] Verify multiple chats on the test install: resume after idle close/restart, memory with 3 loaded agent processes.
