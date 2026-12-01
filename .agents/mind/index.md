@@ -18,7 +18,7 @@
 - GitHub gets only what `scripts/publish-github.sh` publishes; never add a `github` remote or a Gitea push mirror for this repo.
 
 ## Table of Contents
-- `architecture.md` — 10 entries — runtime settings, SSH host management, host types, multiple chats, agent memory location, agent questions, pre-GitHub security hardening, public release, secrets in chat, secret hardening
+- `architecture.md` — 12 entries — runtime settings, SSH host management, host types, multiple chats, agent memory location, agent questions, pre-GitHub security hardening, public release, secrets in chat, secret hardening, demo server, dependency policy
 - `gotchas.md` — 5 entries — Windows npm PATH; diffRows module; install umask; SDK skips canUseTool for read-only Bash; GitHub token owner
 - `private/deployment.md` — 7 entries — never published: the owner's install, TLS/proxy, remote access, gateway, network gotchas, SSH rate limit
 - `private/publish-denylist.txt` — strings the publish script refuses to push
