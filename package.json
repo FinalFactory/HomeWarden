@@ -4,8 +4,8 @@
   "private": true,
   "license": "MIT",
   "author": "Final Factory",
-  "homepage": "https://github.com/FinalFactory/HomeWarden#readme",
-  "bugs": "https://github.com/FinalFactory/HomeWarden/issues",
+  "homepage": "https://github.com/schmidt-florian/HomeWarden#readme",
+  "bugs": "https://github.com/schmidt-florian/HomeWarden/issues",
   "description": "Self-hosted homelab admin agent: chat, live document diffs, and an independent checker that gates every action.",
   "type": "module",
   "engines": {
@@ -13,7 +13,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/FinalFactory/HomeWarden.git"
+    "url": "https://github.com/schmidt-florian/HomeWarden.git"
   },
   "scripts": {
     "dev:server": "tsx watch --env-file=.env src/server/index.ts",

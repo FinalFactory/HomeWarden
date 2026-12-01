@@ -9,7 +9,7 @@
 Self-hosted web dashboard: chat with an agent that can use your shell, SSH hosts and the web,<br>
 watch every file it changes as a live diff, and approve what matters with a press-and-hold.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/FinalFactory/HomeWarden/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/FinalFactory/HomeWarden/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/schmidt-florian/HomeWarden/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/schmidt-florian/HomeWarden/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/finalfactory)
 
@@ -84,7 +84,7 @@ On a phone, the three panels become tabs, with a badge and an approval toast whe
 
 ```bash
 # inside the LXC, as root
-git clone https://github.com/FinalFactory/HomeWarden.git /opt/homewarden
+git clone https://github.com/schmidt-florian/HomeWarden.git /opt/homewarden
 /opt/homewarden/deploy/install.sh
 
 nano /etc/homewarden/homewarden.env     # ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, HW_PUBLIC_ORIGIN, proxy settings
@@ -212,6 +212,6 @@ Security problems: please report them privately, see [SECURITY.md](SECURITY.md).
 
 <div align="center">
 
-[Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview) · [Report an issue](https://github.com/FinalFactory/HomeWarden/issues) · [Security policy](SECURITY.md) · [MIT License](LICENSE) · [Support on Ko-fi](https://ko-fi.com/finalfactory)
+[Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview) · [Report an issue](https://github.com/schmidt-florian/HomeWarden/issues) · [Security policy](SECURITY.md) · [MIT License](LICENSE) · [Support on Ko-fi](https://ko-fi.com/finalfactory)
 
 </div>

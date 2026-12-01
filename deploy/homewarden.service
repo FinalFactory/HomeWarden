@@ -1,6 +1,6 @@
 [Unit]
 Description=HomeWarden - supervised homelab admin agent
-Documentation=https://github.com/FinalFactory/HomeWarden
+Documentation=https://github.com/schmidt-florian/HomeWarden
 After=network-online.target tailscaled.service
 Wants=network-online.target
 

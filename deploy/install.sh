@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs or updates HomeWarden on a Debian/Ubuntu LXC. Run as root from a checkout:
-#   git clone https://github.com/FinalFactory/HomeWarden.git /opt/homewarden
+#   git clone https://github.com/schmidt-florian/HomeWarden.git /opt/homewarden
 #   /opt/homewarden/deploy/install.sh
 set -euo pipefail
 # The app tree must be readable by the service user whatever umask the caller has.
