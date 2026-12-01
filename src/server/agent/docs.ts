@@ -33,15 +33,17 @@ export class DocTracker {
 
   /** Remember the current content of a file right before a tool changes it. */
   seed(file: string): void {
-    if (!this.trackable(file)) return;
-    const content = readText(file);
+    const real = this.realTrackable(file);
+    if (!real) return;
+    const content = readText(real);
     if (content !== undefined) this.known.set(file, content);
   }
 
   /** Read the file now and report a change if it differs from what we knew. */
-  async observe(file: string, source: DocSource, tool?: string): Promise<void> {
-    if (!this.trackable(file)) return;
-    const after = readText(file);
+  async observe(file: string, source: DocSource, tool?: string, conversationId?: string): Promise<void> {
+    const real = this.realTrackable(file);
+    if (!real) return;
+    const after = readText(real);
     if (after === undefined) return; // directory, binary or too large
     const before = this.known.has(file) ? (this.known.get(file) ?? null) : await gitHeadVersion(file);
     this.known.set(file, after);
@@ -53,6 +55,7 @@ export class DocTracker {
       after,
       source,
       tool,
+      conversationId,
       time: Date.now(),
     });
   }
@@ -87,6 +90,26 @@ export class DocTracker {
 
   private trackable(file: string): boolean {
     return path.isAbsolute(file) && !isSecretPath(file) && !this.isProtected(file);
+  }
+
+  /**
+   * The file's real path if both the path as given and the place it really points to may be
+   * shown. A symlink in the workspace must not turn a protected or secret file into a "doc".
+   */
+  private realTrackable(file: string): string | null {
+    if (!this.trackable(file)) return null;
+    let real: string;
+    try {
+      real = fs.realpathSync(file);
+    } catch {
+      // Deleted or not created yet: check where its directory really is.
+      try {
+        real = path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+      } catch {
+        return file; // the directory is gone too: nothing left to read through a link
+      }
+    }
+    return this.trackable(real) ? real : null;
   }
 }
 

@@ -7,6 +7,7 @@ const LABELS: Record<AgentStatus, string> = {
   thinking: "Thinking",
   working: "Working",
   "waiting-approval": "Needs approval",
+  "waiting-answer": "Needs your answer",
   error: "Error",
 };
 

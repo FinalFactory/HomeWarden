@@ -7,6 +7,13 @@ export function ensurePrivateDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
+/** Writes a file atomically (temp file + rename) with mode 0600. */
+export function writePrivateFile(file: string, content: string): void {
+  const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
 /**
  * A small JSON document on disk. Writes are atomic (temp file + rename) and the file
  * is created with mode 0600. Reads always go to disk so a second process (the
@@ -30,9 +37,7 @@ export class JsonFile<T> {
   }
 
   write(value: T): void {
-    const tmp = `${this.file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    writePrivateFile(this.file, JSON.stringify(value, null, 2));
   }
 
   update(fn: (value: T) => T | void): T {

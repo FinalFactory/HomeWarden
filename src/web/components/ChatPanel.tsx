@@ -1,63 +1,66 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { ChatItem, ClientEvent, Snapshot } from "../../shared/protocol";
+import type { AgentStatus, ChatItem, ClientEvent } from "../../shared/protocol";
 import { LIMITS } from "../../shared/protocol";
+import { PlusIcon } from "./ChatSwitcher";
+import { QuestionCard } from "./QuestionCard";
+import { KeyIcon, SecretCard, SecretForm } from "./SecretCard";
 
 interface Props {
-  state: Snapshot;
+  conversationId: string;
+  /** Undefined while the history is loading. */
+  chat: ChatItem[] | undefined;
+  status: AgentStatus;
   send: (ev: ClientEvent) => boolean;
   connected: boolean;
+  draft: string;
+  setDraft: (text: string) => void;
+  onNew: () => void;
+  /** The chat switcher, rendered in the panel header. */
+  switcher: ReactNode;
 }
 
-export function ChatPanel({ state, send, connected }: Props) {
-  const [draft, setDraft] = useState("");
-  const [confirmReset, setConfirmReset] = useState(false);
+export function ChatPanel({ conversationId, chat, status, send, connected, draft, setDraft, onNew, switcher }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
-  const busy = state.status !== "idle" && state.status !== "error";
+  const [secretOpen, setSecretOpen] = useState(false);
+  const busy = status !== "idle" && status !== "error";
 
   // Follow new messages unless the user scrolled up to read.
   useEffect(() => {
     const el = listRef.current;
     if (el && stick.current) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [state.chat]);
+  }, [chat]);
+
+  // A freshly opened chat starts at the bottom, ready to type.
+  useEffect(() => {
+    stick.current = true;
+    setSecretOpen(false);
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
+  }, [conversationId]);
 
   function submit() {
     const text = draft.trim();
     if (!text || text.length > LIMITS.chatMessageChars) return;
-    if (send({ type: "chat.send", text })) setDraft("");
+    if (send({ type: "chat.send", conversationId, text })) setDraft("");
   }
 
   return (
     <>
       <div className="panel-head">
-        <h2>Chat</h2>
+        {switcher}
         <div className="panel-tools">
           {busy && (
-            <button className="btn btn-ghost btn-sm" onClick={() => send({ type: "agent.interrupt" })}>
+            <button className="btn btn-ghost btn-sm" onClick={() => send({ type: "agent.interrupt", conversationId })}>
               <StopIcon /> Stop
             </button>
           )}
-          {confirmReset ? (
-            <>
-              <button
-                className="btn btn-danger btn-sm"
-                onClick={() => {
-                  send({ type: "agent.reset" });
-                  setConfirmReset(false);
-                }}
-              >
-                Clear everything
-              </button>
-              <button className="btn btn-ghost btn-sm" onClick={() => setConfirmReset(false)}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button className="btn btn-ghost btn-sm" onClick={() => setConfirmReset(true)} title="Start a new conversation">
-              New
-            </button>
-          )}
+          <button className="btn btn-ghost btn-sm" onClick={onNew} title="Start another chat; this one keeps running">
+            <PlusIcon /> New
+          </button>
         </div>
       </div>
 
@@ -69,13 +72,17 @@ export function ChatPanel({ state, send, connected }: Props) {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
-        {state.chat.length === 0 && <EmptyChat onPick={setDraft} />}
+        {chat === undefined ? (
+          <div className="spinner" aria-label="Loading chat" />
+        ) : (
+          chat.length === 0 && <EmptyChat onPick={setDraft} />
+        )}
         <AnimatePresence initial={false}>
-          {state.chat.map((m) => (
-            <Message key={m.id} item={m} />
+          {chat?.map((m) => (
+            <Message key={m.id} item={m} conversationId={conversationId} send={send} />
           ))}
         </AnimatePresence>
-        {state.status === "thinking" && (
+        {status === "thinking" && (
           <motion.div className="typing" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
             <span />
             <span />
@@ -84,6 +91,33 @@ export function ChatPanel({ state, send, connected }: Props) {
         )}
       </div>
 
+      <AnimatePresence initial={false}>
+        {secretOpen && (
+          <motion.div
+            className="secret-drawer"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+          >
+            <div className="secret-drawer-inner">
+              <p className="muted small">
+                <strong>Give the agent a secret without showing it.</strong> HomeWarden keeps the value in memory for an hour. The agent only
+                learns the name and can write the value into a file, after your approval. It never appears in the chat.
+              </p>
+              <SecretForm
+                submitLabel="Store secret"
+                onCancel={() => setSecretOpen(false)}
+                onSubmit={(name, value) => {
+                  const ok = send({ type: "secret.provide", conversationId, name, value });
+                  if (ok) setSecretOpen(false);
+                  return ok;
+                }}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <form
         className="composer"
         onSubmit={(e) => {
@@ -91,7 +125,20 @@ export function ChatPanel({ state, send, connected }: Props) {
           submit();
         }}
       >
+        <motion.button
+          className={`key-btn ${secretOpen ? "on" : ""}`}
+          type="button"
+          disabled={!connected}
+          whileTap={{ scale: 0.92 }}
+          onClick={() => setSecretOpen((o) => !o)}
+          aria-label="Give a secret"
+          aria-expanded={secretOpen}
+          title="Give the agent an API key or password without showing it"
+        >
+          <KeyIcon />
+        </motion.button>
         <textarea
+          ref={inputRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -100,7 +147,7 @@ export function ChatPanel({ state, send, connected }: Props) {
               submit();
             }
           }}
-          placeholder={connected ? "Tell HomeWarden what to do..." : "Reconnecting..."}
+          placeholder={!connected ? "Reconnecting..." : status === "waiting-answer" ? "Answer above, or type your answer here..." : "Tell HomeWarden what to do..."}
           rows={1}
           maxLength={LIMITS.chatMessageChars}
           disabled={!connected}
@@ -113,15 +160,10 @@ export function ChatPanel({ state, send, connected }: Props) {
   );
 }
 
-function Message({ item }: { item: ChatItem }) {
-  if (item.role === "tool" && item.tool) {
-    return (
-      <motion.div className="msg-tool" layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
-        <span className="tool-name">{item.tool.name}</span>
-        <code>{item.tool.summary}</code>
-      </motion.div>
-    );
-  }
+function Message({ item, conversationId, send }: { item: ChatItem; conversationId: string; send: (ev: ClientEvent) => boolean }) {
+  if (item.role === "question" && item.ask) return <QuestionCard item={item} conversationId={conversationId} send={send} />;
+  if (item.role === "secret" && item.secret) return <SecretCard item={item} conversationId={conversationId} send={send} />;
+  if (item.role === "tool" && item.tool) return <ToolRow tool={item.tool} />;
   return (
     <motion.div
       className={`msg msg-${item.role}`}
@@ -133,6 +175,43 @@ function Message({ item }: { item: ChatItem }) {
       <RichText text={item.text} />
       {item.streaming && <span className="cursor" />}
     </motion.div>
+  );
+}
+
+/** One tool call. Click to see its full input; rows saved before details existed stay one line. */
+function ToolRow({ tool }: { tool: NonNullable<ChatItem["tool"]> }) {
+  const [open, setOpen] = useState(false);
+  const detail = tool.detail;
+  return (
+    <motion.div className={`msg-tool ${open ? "open" : ""}`} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+      <button
+        type="button"
+        className="tool-head"
+        onClick={() => setOpen((o) => !o)}
+        disabled={!detail}
+        aria-expanded={detail ? open : undefined}
+        title={detail ? (open ? "Hide details" : "Show the full input") : tool.summary}
+      >
+        <span className="tool-name">{tool.name}</span>
+        <code>{tool.summary}</code>
+        {detail && <Chevron open={open} />}
+      </button>
+      <AnimatePresence initial={false}>
+        {open && detail && (
+          <motion.div className="tool-detail" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
+            <pre className="mono">{detail}</pre>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg className="tool-chevron" style={{ transform: open ? "rotate(180deg)" : undefined }} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   );
 }
 

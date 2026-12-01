@@ -1,19 +1,41 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { ClientEvent, ServerEvent, Snapshot } from "../shared/protocol";
+import type { ChatItem, ClientEvent, ServerEvent, Snapshot } from "../shared/protocol";
 
-function reduce(state: Snapshot | null, ev: ServerEvent): Snapshot | null {
-  if (ev.type === "snapshot") return ev.state;
+/** Server snapshot plus the chat histories this dashboard has opened so far. */
+export type LiveState = Snapshot & { chats: Record<string, ChatItem[]> };
+
+function mapChat(state: LiveState, id: string, fn: (chat: ChatItem[]) => ChatItem[]): LiveState {
+  const chat = state.chats[id];
+  return chat ? { ...state, chats: { ...state.chats, [id]: fn(chat) } } : state;
+}
+
+function reduce(state: LiveState | null, ev: ServerEvent): LiveState | null {
+  // A new snapshot (also after a reconnect) drops loaded histories; the open chat is fetched again.
+  if (ev.type === "snapshot") return { ...ev.state, chats: {} };
   if (!state) return state;
   switch (ev.type) {
-    case "chat.append":
-      return { ...state, chat: [...state.chat, ev.item] };
-    case "chat.delta":
-      return {
+    case "conversation.upsert": {
+      const c = ev.conversation;
+      const exists = state.conversations.some((x) => x.id === c.id);
+      return { ...state, conversations: exists ? state.conversations.map((x) => (x.id === c.id ? c : x)) : [...state.conversations, c] };
+    }
+    case "conversation.remove": {
+      const { [ev.id]: _gone, ...chats } = state.chats;
+      return { ...state, conversations: state.conversations.filter((c) => c.id !== ev.id), chats };
+    }
+    case "conversation.history":
+      return { ...state, chats: { ...state.chats, [ev.id]: ev.chat } };
+    case "chat.append": {
+      const touched = {
         ...state,
-        chat: state.chat.map((m) => (m.id === ev.id ? { ...m, text: m.text + ev.text } : m)),
+        conversations: state.conversations.map((c) => (c.id === ev.conversationId ? { ...c, updatedAt: ev.item.time } : c)),
       };
+      return mapChat(touched, ev.conversationId, (chat) => [...chat, ev.item]);
+    }
+    case "chat.delta":
+      return mapChat(state, ev.conversationId, (chat) => chat.map((m) => (m.id === ev.id ? { ...m, text: m.text + ev.text } : m)));
     case "chat.update":
-      return { ...state, chat: state.chat.map((m) => (m.id === ev.item.id ? ev.item : m)) };
+      return mapChat(state, ev.conversationId, (chat) => chat.map((m) => (m.id === ev.item.id ? ev.item : m)));
     case "doc.change":
       return { ...state, docs: [...state.docs, ev.change] };
     case "check.upsert": {
@@ -23,12 +45,8 @@ function reduce(state: Snapshot | null, ev: ServerEvent): Snapshot | null {
         checks: exists ? state.checks.map((c) => (c.id === ev.entry.id ? ev.entry : c)) : [...state.checks, ev.entry],
       };
     }
-    case "status":
-      return { ...state, status: ev.status };
-    case "usage":
-      return { ...state, usage: ev.usage };
-    case "reset":
-      return { ...state, chat: [], docs: [], checks: [] };
+    case "settings":
+      return { ...state, settings: ev.settings };
   }
 }
 

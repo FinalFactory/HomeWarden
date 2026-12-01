@@ -1,3 +1,5 @@
+import type { AgentSettings, Effort, HostInfo, HostKind } from "../shared/protocol";
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -52,4 +54,32 @@ export interface SessionInfo {
 export interface SecurityInfo {
   passkeys: PasskeyInfo[];
   sessions: SessionInfo[];
+}
+
+export interface SettingsInfo {
+  settings: AgentSettings;
+  models: string[];
+  efforts: Effort[];
+}
+
+export interface HostsInfo {
+  hosts: HostInfo[];
+  /** The agent's public key; null when HomeWarden could not create one. */
+  publicKey: string | null;
+}
+
+export interface HostInput {
+  kind: HostKind;
+  name: string;
+  address: string;
+  port: number;
+  user: string;
+  sudo: boolean;
+  ctid: number | null;
+  description: string;
+}
+
+export interface TestResult {
+  ok: boolean;
+  message: string;
 }

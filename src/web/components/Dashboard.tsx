@@ -4,18 +4,89 @@ import { api } from "../api";
 import { useLive } from "../useLive";
 import { Logo } from "./Logo";
 import { ChatPanel } from "./ChatPanel";
+import { ChatSwitcher } from "./ChatSwitcher";
 import { DocsPanel } from "./DocsPanel";
 import { CheckerPanel } from "./CheckerPanel";
 import { SecurityDialog } from "./SecurityDialog";
+import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { StatusPill } from "./StatusPill";
 
 type Tab = "chat" | "docs" | "checker";
+
+const ACTIVE_KEY = "hw.activeChat";
+function readActive(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_KEY);
+  } catch {
+    return null;
+  }
+}
 
 export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const { state, connection, send } = useLive(onSignedOut);
   const [tab, setTab] = useState<Tab>("chat");
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [notify, setNotify] = useState(() => typeof Notification !== "undefined" && Notification.permission === "granted");
+
+  // ----- Chats -----
+  // The shown chat; an id the server doesn't know yet is a new chat that starts with its first message.
+  const [activeId, setActiveId] = useState<string | null>(readActive);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [seen, setSeen] = useState<Record<string, number> | null>(null);
+  const conversations = state?.conversations;
+  const byRecent = useMemo(() => [...(conversations ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [conversations]);
+
+  useEffect(() => {
+    if (state && !activeId) setActiveId(byRecent[0]?.id ?? crypto.randomUUID());
+  }, [state, activeId, byRecent]);
+
+  useEffect(() => {
+    if (!activeId) return;
+    try {
+      localStorage.setItem(ACTIVE_KEY, activeId);
+    } catch {
+      /* storage blocked: the choice just isn't remembered */
+    }
+  }, [activeId]);
+
+  // Fetch the shown chat's history; again after a reconnect, because a new snapshot drops it.
+  const hasState = state !== null;
+  const loaded = !!(activeId && state?.chats[activeId]);
+  useEffect(() => {
+    if (hasState && activeId && !loaded && connection === "open") send({ type: "conversation.open", id: activeId });
+  }, [hasState, activeId, loaded, connection, send]);
+
+  // Unread: other chats that changed since this dashboard last showed them.
+  useEffect(() => {
+    if (!conversations) return;
+    setSeen((prev) => {
+      const next = { ...(prev ?? {}) };
+      let changed = prev === null;
+      for (const c of conversations) {
+        if ((prev === null || c.id === activeId) && next[c.id] !== c.updatedAt) {
+          next[c.id] = c.updatedAt;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [conversations, activeId]);
+  const unread = useMemo(
+    () => new Set((conversations ?? []).filter((c) => c.id !== activeId && seen && c.updatedAt > (seen[c.id] ?? 0)).map((c) => c.id)),
+    [conversations, activeId, seen],
+  );
+
+  const openChat = (id: string) => {
+    setActiveId(id);
+    setTab("chat");
+  };
+  const newChat = () => openChat(crypto.randomUUID());
+  const deleteChat = (id: string) => {
+    send({ type: "conversation.delete", id });
+    setDrafts(({ [id]: _gone, ...rest }) => rest);
+    if (id === activeId) setActiveId(byRecent.find((c) => c.id !== id)?.id ?? crypto.randomUUID());
+  };
 
   const waiting = useMemo(() => state?.checks.filter((c) => c.status === "waiting") ?? [], [state?.checks]);
   const docCount = state?.docs.length ?? 0;
@@ -58,13 +129,18 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
     onSignedOut();
   }
 
-  if (!state) {
+  if (!state || !activeId) {
     return (
       <div className="boot">
         <div className="spinner" aria-label="Connecting" />
       </div>
     );
   }
+
+  const active = state.conversations.find((c) => c.id === activeId);
+  const status = active?.status ?? "idle";
+  const totalCost = state.conversations.reduce((sum, c) => sum + c.usage.costUsd, 0);
+  const chatTitles = state.conversations.length > 1 ? Object.fromEntries(state.conversations.map((c) => [c.id, c.title])) : {};
 
   return (
     <div className="dash" data-tab={tab}>
@@ -73,21 +149,27 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
           <Logo size={26} />
           <span>HomeWarden</span>
         </div>
-        <StatusPill status={state.status} connection={connection} />
+        <StatusPill status={status} connection={connection} />
         <div className="topbar-meta">
-          <span className="chip" title="Worker model">
-            <i className="dot dot-teal" /> {state.models.worker}
-          </span>
-          <span className="chip" title="Checker model">
-            <i className="dot dot-violet" /> {state.models.checker}
-          </span>
-          <span className="chip" title="Cost of this conversation">
-            ${state.usage.costUsd.toFixed(2)}
+          <button className="chip chip-btn" title="Chat agent model and effort (click to change)" onClick={() => setSettingsTab("models")}>
+            <i className="dot dot-teal" /> {state.settings.worker.model} <span className="muted">· {state.settings.worker.effort}</span>
+          </button>
+          <button className="chip chip-btn" title="Checker model and effort (click to change)" onClick={() => setSettingsTab("models")}>
+            <i className="dot dot-violet" /> {state.settings.checker.model} <span className="muted">· {state.settings.checker.effort}</span>
+          </button>
+          <span className="chip" title={`Cost of this chat · all chats: ${totalCost.toFixed(2)}`}>
+            ${(active?.usage.costUsd ?? 0).toFixed(2)}
           </span>
         </div>
         <div className="topbar-actions">
           <button className={`icon-btn ${notify ? "on" : ""}`} onClick={() => void toggleNotify()} title={notify ? "Notifications on" : "Notify me about approvals"}>
             <BellIcon />
+          </button>
+          <button className="icon-btn" onClick={() => setSettingsTab("hosts")} title="Hosts the agent can reach over SSH">
+            <ServerIcon />
+          </button>
+          <button className="icon-btn" onClick={() => setSettingsTab("models")} title="Settings: models and effort">
+            <GearIcon />
           </button>
           <button className="icon-btn" onClick={() => setSecurityOpen(true)} title="Security: passkeys and sessions">
             <ShieldIcon />
@@ -100,13 +182,33 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
 
       <main className="panels">
         <section className="panel panel-chat" aria-label="Chat">
-          <ChatPanel state={state} send={send} connected={connection === "open"} />
+          <ChatPanel
+            conversationId={activeId}
+            chat={state.chats[activeId] ?? (active ? undefined : [])}
+            status={status}
+            send={send}
+            connected={connection === "open"}
+            draft={drafts[activeId] ?? ""}
+            setDraft={(text) => setDrafts((d) => ({ ...d, [activeId]: text }))}
+            onNew={newChat}
+            switcher={
+              <ChatSwitcher
+                conversations={state.conversations}
+                activeId={activeId}
+                unread={unread}
+                onSelect={openChat}
+                onNew={newChat}
+                onRename={(id, title) => send({ type: "conversation.rename", id, title })}
+                onDelete={deleteChat}
+              />
+            }
+          />
         </section>
         <section className="panel panel-docs" aria-label="Live documents">
           <DocsPanel docs={state.docs} />
         </section>
         <section className="panel panel-checker" aria-label="Checker">
-          <CheckerPanel checks={state.checks} send={send} />
+          <CheckerPanel checks={state.checks} send={send} chatTitles={chatTitles} onOpenChat={openChat} />
         </section>
       </main>
 
@@ -130,6 +232,9 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
         )}
       </AnimatePresence>
 
+      <AnimatePresence>
+        {settingsTab && <SettingsDialog initialTab={settingsTab} settings={state.settings} onClose={() => setSettingsTab(null)} />}
+      </AnimatePresence>
       <AnimatePresence>{securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} onSignedOut={onSignedOut} />}</AnimatePresence>
     </div>
   );
@@ -159,6 +264,23 @@ export function ShieldIcon() {
     <svg {...iconProps} aria-hidden>
       <path d="M12 2 20 5v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z" />
       <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+function GearIcon() {
+  return (
+    <svg {...iconProps} aria-hidden>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+function ServerIcon() {
+  return (
+    <svg {...iconProps} aria-hidden>
+      <rect x="2" y="3" width="20" height="8" rx="2" />
+      <rect x="2" y="13" width="20" height="8" rx="2" />
+      <path d="M6 7h.01M6 17h.01" />
     </svg>
   );
 }

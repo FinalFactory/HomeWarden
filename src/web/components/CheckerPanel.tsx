@@ -4,7 +4,13 @@ import type { CheckEntry, CheckStage, ClientEvent } from "../../shared/protocol"
 
 type Filter = "all" | "attention";
 
-export function CheckerPanel({ checks, send }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean }) {
+interface ChatLink {
+  /** Chat titles by id; empty when there is only one chat, so no labels are shown. */
+  chatTitles: Record<string, string>;
+  onOpenChat: (id: string) => void;
+}
+
+export function CheckerPanel({ checks, send, chatTitles, onOpenChat }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean } & ChatLink) {
   const [filter, setFilter] = useState<Filter>("all");
   const ordered = useMemo(() => {
     const list = [...checks].reverse();
@@ -52,7 +58,7 @@ export function CheckerPanel({ checks, send }: { checks: CheckEntry[]; send: (ev
         )}
         <AnimatePresence initial={false}>
           {ordered.map((c) => (
-            <CheckCard key={c.id} entry={c} send={send} />
+            <CheckCard key={c.id} entry={c} send={send} chatTitles={chatTitles} onOpenChat={onOpenChat} />
           ))}
         </AnimatePresence>
       </div>
@@ -74,7 +80,8 @@ function Stat({ label, value, tone }: { label: string; value: number; tone: stri
 const STAGES: CheckStage[] = ["policy", "checker", "human"];
 const STAGE_LABEL: Record<CheckStage, string> = { policy: "Rules", checker: "Checker", human: "You" };
 
-function CheckCard({ entry, send }: { entry: CheckEntry; send: (ev: ClientEvent) => boolean }) {
+function CheckCard({ entry, send, chatTitles, onOpenChat }: { entry: CheckEntry; send: (ev: ClientEvent) => boolean } & ChatLink) {
+  const chatTitle = entry.conversationId ? chatTitles[entry.conversationId] : undefined;
   const [expanded, setExpanded] = useState(entry.status === "waiting");
   const reached = STAGES.indexOf(entry.stage);
 
@@ -117,6 +124,11 @@ function CheckCard({ entry, send }: { entry: CheckEntry; send: (ev: ClientEvent)
         })}
       </div>
 
+      {chatTitle && entry.conversationId && (
+        <button className="check-chat" onClick={() => onOpenChat(entry.conversationId!)} title="Open this chat">
+          <ChatBubbleIcon /> {chatTitle}
+        </button>
+      )}
       <p className="check-reason">{entry.reason}</p>
 
       <AnimatePresence initial={false}>
@@ -227,5 +239,13 @@ function StatusIcon({ status }: { status: CheckEntry["status"] }) {
       {status === "waiting" && <span className="si-pulse">!</span>}
       {status === "reviewing" && <span className="si-spin" />}
     </span>
+  );
+}
+
+function ChatBubbleIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
   );
 }
