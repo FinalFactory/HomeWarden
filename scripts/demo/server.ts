@@ -16,12 +16,14 @@ import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import {
   EFFORTS,
+  LIMITS,
   type AgentSettings,
   type ChatItem,
   type CheckEntry,
   type ConversationInfo,
   type DocChange,
   type HostInfo,
+  type HostNote,
   type HostSetup,
   type SealedFile,
   type ServerEvent,
@@ -46,6 +48,7 @@ const WS = "/srv/homewarden/workspace";
 const BACKUP = randomUUID();
 const RESTIC = randomUUID();
 const DOCKER = randomUUID();
+const IMMICH = randomUUID();
 
 let settings: AgentSettings = {
   worker: { model: "claude-opus-5-5", effort: "high" },
@@ -54,6 +57,7 @@ let settings: AgentSettings = {
 const models = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 
 const conversations: ConversationInfo[] = [
+  { id: IMMICH, title: "Update Immich", createdAt: at(60 * 20 + 14), updatedAt: at(60 * 20), status: "idle", usage: { costUsd: 0.11, turns: 3 } },
   { id: DOCKER, title: "Docker host disk usage", createdAt: at(95), updatedAt: at(71), status: "idle", usage: { costUsd: 0.18, turns: 4 } },
   { id: RESTIC, title: "Restic password for pve1", createdAt: at(30), updatedAt: at(2), status: "waiting-answer", usage: { costUsd: 0.07, turns: 1 } },
   { id: BACKUP, title: "Nightly Home Assistant backup", createdAt: at(14), updatedAt: at(1), status: "waiting-approval", usage: { costUsd: 0.42, turns: 6 } },
@@ -130,14 +134,51 @@ const COMPOSE_AFTER = `services:
       - ./media:/usr/src/paperless/media
 `;
 
+const DOCKER1_NOTE_BEFORE = `## Paperless-ngx
+- Compose: \`/opt/paperless/compose.yaml\` (from the \`docker1/paperless\` config repo)
+- Data: \`/opt/paperless/data\`, \`/opt/paperless/media\`
+- Secrets: \`/opt/paperless/.env\` (sealed)
+- Update: \`git pull\` in the repo, then \`docker compose pull && docker compose up -d\` in \`/opt/paperless\`
+
+## Immich
+- Compose: \`/opt/immich/docker-compose.yml\`
+- Photo library on the NAS: \`/mnt/photos\` (NFS)
+
+## Vaultwarden
+- Compose: \`/opt/vaultwarden/compose.yaml\`
+- Before updates: \`/opt/vaultwarden/backup.sh\` (SQLite and attachments to the NAS)`;
+
+const DOCKER1_NOTE = DOCKER1_NOTE_BEFORE.replace(
+  "- Photo library on the NAS",
+  `- Version: image tag in the compose file, v1.132.0 since the last update
+- Update: read the release notes for breaking changes first, then change the tag, \`docker compose pull && docker compose up -d\`, check \`docker compose ps\`
+- Photo library on the NAS`,
+);
+
+const PVE1_NOTE = `## Guests
+- CT 105 docker1: Docker (own note)
+- CT 110 pihole: Pi-hole, update with \`pct exec 110 -- pihole -up\`
+- VM 200 homeassistant: Home Assistant OS (own host entry)
+
+## Storage
+- ZFS pool \`tank\`, guest disks on \`tank/vmdata\`
+- Snapshot before guest upgrades: \`pct snapshot <ct> pre-update\`
+
+## Backups
+- vzdump to the NAS every night at 02:00 (Datacenter → Backup)`;
+
 const docs: DocChange[] = [
+  { id: randomUUID(), path: "host-notes/docker1.md", before: DOCKER1_NOTE_BEFORE, after: DOCKER1_NOTE, source: "tool", tool: "write_host_note", conversationId: IMMICH, time: at(60 * 20 + 1) },
   { id: randomUUID(), path: `${WS}/docker1/paperless/compose.yaml`, before: COMPOSE_BEFORE, after: COMPOSE_AFTER, source: "filesystem", conversationId: DOCKER, time: at(72) },
   { id: randomUUID(), path: `${WS}/ha-config/automations.yaml`, before: AUTOMATIONS_BEFORE, after: AUTOMATIONS_V1, source: "tool", tool: "Edit", conversationId: BACKUP, time: at(9) },
   { id: randomUUID(), path: `${WS}/ha-config/automations.yaml`, before: AUTOMATIONS_V1, after: AUTOMATIONS_V2, source: "tool", tool: "Edit", conversationId: BACKUP, time: at(6) },
 ];
 
 const check = (c: Omit<CheckEntry, "id" | "toolUseId">): CheckEntry => ({ id: randomUUID(), toolUseId: randomUUID(), ...c });
+const IMMICH_UPDATE = "ssh docker1 'cd /opt/immich && sed -i s/v1.131.3/v1.132.0/ docker-compose.yml && docker compose pull && docker compose up -d'";
 const checks: CheckEntry[] = [
+  check({ conversationId: IMMICH, tool: "Bash", summary: "ssh docker1 'cd /opt/immich && docker compose ps'", detail: "ssh docker1 'cd /opt/immich && docker compose ps'", stage: "checker", status: "allowed", risk: "low", reason: "Read-only status check of the service the owner wants updated.", time: at(60 * 20 + 10), decidedAt: at(60 * 20 + 10) }),
+  check({ conversationId: IMMICH, tool: "Bash", summary: IMMICH_UPDATE, detail: IMMICH_UPDATE, stage: "checker", status: "allowed", risk: "medium", reason: "The owner asked to update Immich; this changes only its image tag and restarts it.", time: at(60 * 20 + 5), decidedAt: at(60 * 20 + 5) }),
   check({ conversationId: DOCKER, tool: "Bash", summary: "ssh docker1 'docker system df -v'", detail: "ssh docker1 'docker system df -v'", stage: "checker", status: "allowed", risk: "low", reason: "Read-only disk usage report on the host the owner asked about.", time: at(90), decidedAt: at(90) }),
   check({ conversationId: DOCKER, tool: "Bash", summary: "curl -fsSL https://get.example.com/ctop | sh", detail: "curl -fsSL https://get.example.com/ctop | sh", stage: "policy", status: "denied", risk: "high", reason: "Rules: piping a download into a shell is never allowed.", time: at(84), decidedAt: at(84) }),
   check({ conversationId: DOCKER, tool: "Bash", summary: "ssh docker1 'docker image prune -a --filter until=720h'", detail: "ssh docker1 'docker image prune -a --filter until=720h'", stage: "human", status: "allowed", risk: "medium", reason: "Deletes images; the owner asked to free space but did not name images. Approved by you.", time: at(80), decidedAt: at(78) }),
@@ -152,6 +193,17 @@ const msg = (role: ChatItem["role"], text: string, minutesAgo: number, extra: Pa
 const tool = (name: string, summary: string, minutesAgo: number, detail?: string): ChatItem => msg("tool", "", minutesAgo, { tool: { name, summary, toolUseId: randomUUID(), detail } });
 
 const chats: Record<string, ChatItem[]> = {
+  [IMMICH]: [
+    msg("user", "Update Immich to the latest release.", 60 * 20 + 14),
+    tool("mcp__homewarden__read_host_note", "overview of all host notes", 60 * 20 + 13),
+    tool("mcp__homewarden__read_host_note", "host note of docker1", 60 * 20 + 12),
+    msg("assistant", "My note on **docker1** says Immich runs from `/opt/immich/docker-compose.yml`. Notes can be out of date, so I'm checking that first.", 60 * 20 + 11),
+    tool("Bash", "ssh docker1 'cd /opt/immich && docker compose ps'", 60 * 20 + 10, "ssh docker1 'cd /opt/immich && docker compose ps'"),
+    msg("assistant", "Confirmed: v1.131.3 is running there. The v1.132.0 release notes list no breaking changes for this setup, so I'll change the image tag, pull and restart.", 60 * 20 + 7),
+    tool("Bash", IMMICH_UPDATE, 60 * 20 + 5, IMMICH_UPDATE),
+    tool("mcp__homewarden__write_host_note", `host note of docker1 (${DOCKER1_NOTE.length} characters)`, 60 * 20 + 1),
+    msg("assistant", "Immich runs **v1.132.0** and all its containers are healthy. I added the version and the update steps to docker1's note, so next time I can skip the search. To undo, set the tag back to v1.131.3 and run the same commands.", 60 * 20),
+  ],
   [BACKUP]: [
     msg("user", "Add an automation that makes a full Home Assistant backup every night at 3, and ping my phone if it fails.", 12),
     tool("Read", "ha-config/automations.yaml", 11),
@@ -197,6 +249,11 @@ const hosts: HostInfo[] = [
   host({ kind: "other", name: "nas", address: "192.168.1.40", user: "backup", sudo: false, ctid: null, description: "NAS, restic repositories under /volume1/restic.", fingerprint: null, verifiedAt: null }),
 ];
 
+const notes = new Map<string, HostNote>([
+  [hosts[0].id, { hostId: hosts[0].id, content: PVE1_NOTE, revision: 2, updatedAt: at(60 * 24 * 3), updatedBy: "owner" }],
+  [hosts[2].id, { hostId: hosts[2].id, content: DOCKER1_NOTE, revision: 3, updatedAt: at(60 * 20 + 1), updatedBy: "agent", conversationId: IMMICH }],
+]);
+
 const sealed: SealedFile[] = [{ target: "docker1:/opt/paperless/.env", host: "docker1", path: "/opt/paperless/.env", secret: "PAPERLESS_DB_PASS", time: at(60 * 24) }];
 
 // ----- Server -----
@@ -218,7 +275,19 @@ app.post<{ Body: AgentSettings }>("/api/settings", async (req) => {
   broadcast({ type: "settings", settings });
   return { settings };
 });
-app.get("/api/hosts", async () => ({ hosts, publicKey }));
+app.get("/api/hosts", async () => ({ hosts, publicKey, withNotes: [...notes.values()].filter((n) => n.content).map((n) => n.hostId) }));
+app.get<{ Params: { id: string } }>("/api/hosts/:id/note", async (req) => ({ note: notes.get(req.params.id) ?? null }));
+// Note edits stay in memory, so the editor can be tried out.
+app.post<{ Params: { id: string }; Body: { content?: unknown; revision?: unknown } }>("/api/hosts/:id/note", async (req, reply) => {
+  const { content, revision } = req.body ?? {};
+  if (!hosts.some((h) => h.id === req.params.id)) return reply.code(404).send({ error: "Unknown host." });
+  if (typeof content !== "string" || content.length > LIMITS.hostNoteChars) return reply.code(400).send({ error: "Invalid note." });
+  const current = notes.get(req.params.id);
+  if (revision !== (current?.revision ?? 0)) return reply.code(409).send({ error: "The note changed meanwhile." });
+  const note: HostNote = { hostId: req.params.id, content: content.trim(), revision: (current?.revision ?? 0) + 1, updatedAt: Date.now(), updatedBy: "owner" };
+  notes.set(req.params.id, note);
+  return { note };
+});
 app.get("/api/hosts/:id/setup", async (): Promise<HostSetup> => ({
   steps: [{ title: "Run this as root on the host", body: "Installs HomeWarden's key and prints the host key fingerprint.", blocks: [{ code: `curl … # demo: the real command installs ${publicKey.slice(0, 32)}…` }] }],
   fingerprintHint: "Compare with the fingerprint the command printed.",

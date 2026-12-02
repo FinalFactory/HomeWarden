@@ -29,25 +29,32 @@ watch every file it changes as a live diff, and approve what matters with a pres
 - **Three gates before anything runs**: fixed rules, then a separate checker model that only sees your messages and the proposed action, then you. Approving takes a press-and-hold, and an unanswered request is denied when its timer runs out.
 - **Secrets without exposure**: you give an API key or password through a dedicated card. The agent writes it into the right file but never sees the value, and HomeWarden hides it from tool output.
 - **Your hosts over SSH**: Proxmox hosts and LXCs, Linux servers, Unraid, Home Assistant OS and other devices, each with ready-made setup steps and a pinned host key.
+- **Host notes**: the agent writes down what it learns about each host (which services and guests run there, their paths, how to update them), so it doesn't have to search again next time. You read and edit the notes in *Settings → Hosts*. The agent checks a note before relying on it.
 - **Several chats side by side**, each with its own agent session, history and cost.
 - **Passkey-only login**, enrollment codes for new devices, and an audit log of every decision.
 
 <table>
   <tr>
     <td width="50%"><img src="./docs/screenshots/secret-request.png" alt="The agent asks for a restic password: a card with the name filled in and a field for the value"></td>
-    <td width="50%"><img src="./docs/screenshots/hosts.png" alt="Settings, Hosts: four machines with their type, login and state"></td>
+    <td width="50%"><img src="./docs/screenshots/hosts.png" alt="Settings, Hosts: four machines with their type, login and state, two of them with a note"></td>
   </tr>
   <tr>
     <td><sub><b>The agent asks for a secret.</b> The name is set; you only paste the value. It goes into <code>/etc/restic/env</code> on pve1, and the agent never reads it.</sub></td>
     <td><sub><b>Hosts.</b> Each machine gets setup steps for its type, and its host key is pinned before the agent may connect.</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="./docs/screenshots/phone-approval.png" alt="Phone layout: the checker tab with an action waiting for approval" width="300"></td>
+    <td><img src="./docs/screenshots/host-note.png" alt="The docker1 host with its note: Paperless, Immich and Vaultwarden with their compose files and update steps"></td>
     <td align="center"><img src="./docs/screenshots/login.png" alt="Passkey sign-in screen"></td>
   </tr>
   <tr>
-    <td><sub><b>On a phone.</b> Approve or deny from anywhere; the countdown denies automatically.</sub></td>
+    <td><sub><b>Host notes.</b> After updating Immich, the agent added the version and the update steps to docker1's note. You can edit it by hand.</sub></td>
     <td><sub><b>Passkeys only.</b> No passwords; new devices join with a one-time code.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="./docs/screenshots/phone-approval.png" alt="Phone layout: the checker tab with an action waiting for approval" width="300"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub><b>On a phone.</b> Approve or deny from anywhere; the countdown denies automatically.</sub></td>
   </tr>
 </table>
 
@@ -76,6 +83,7 @@ watch every file it changes as a live diff, and approve what matters with a pres
   - The agent has its own `CLAUDE_CONFIG_DIR`, so no subscription login is used. The rules keep it out of that directory.
 - **Secrets**: API keys and passwords go through a key button (or the agent's request card), not the chat. The agent writes them into files without ever seeing them. See [Chats](#chats).
 - **Memory**: the agent's auto-memory lives in `HW_WORKSPACE_DIR/.agent-memory/` rather than in its config directory. All chats share it, every write goes through the gate, and changes show up in Live documents. It is loaded into each new session's prompt, so review what ends up there. Background consolidation ("auto-dream") is off.
+- **Host notes**: one Markdown note per SSH host in `HW_DATA_DIR/host-notes.json`, which the agent reaches only through two tools: `read_host_note` (one host's note, or an overview with the headings of all notes) and `write_host_note` (replaces a whole note, up to 8,000 characters). Both are allowed by rule: they touch no file, host or command. Each write is audited and shows up in Live documents as `host-notes/<host>.md`. A write names the revision it started from, so the agent can't overwrite your edit (or another chat's) without reading it first. When a note changes outside a chat, the chat is told with its next message. The agent is told to treat notes as hints, verify what it relies on, and keep secrets out of them. A note is not your permission for anything: the checker still goes only by your chat messages.
 
 ## Security model
 
@@ -160,6 +168,8 @@ Open the gear icon in the top bar (or click a model chip).
   2. **Follow the steps** shown for that type.
   3. **Check host**: HomeWarden scans the host key. Compare it with the fingerprint from the setup (types without a script show a command to print it), press **Matches: trust and connect**, and it pins the key and runs a test login.
 
+  4. **Notes** (at the bottom of a host's page): what the agent learned about the machine, as Markdown. *Edit* to correct or add something; the agent reads your version the next time it needs the host. If the agent saved the note while you were editing, you get both versions to merge. The host list tags hosts that have a note.
+
   The agent gets the list of ready hosts in its prompt, and a running conversation is told when the list changes. Host keys are pinned (`StrictHostKeyChecking yes`), and the rules send any command that turns host key checking off to you. `install.sh` adds `/etc/ssh/ssh_config.d/homewarden.conf`, which makes the service user's `ssh` use HomeWarden's config. Every SSH command still goes through the gate like any other shell command.
 
 ## Troubleshooting
@@ -223,7 +233,7 @@ npm run demo                  # http://127.0.0.1:8790, signed in, sample chats, 
 npm run demo -- --signed-out  # the passkey login screen
 ```
 
-The demo serves the real dashboard with made-up data (`scripts/demo/server.ts`). No agent runs, nothing is saved, and it listens on loopback only. Approvals, secret cards and new messages react, so you can try the flow. The screenshots above come from it.
+The demo serves the real dashboard with made-up data (`scripts/demo/server.ts`). No agent runs, nothing is saved, and it listens on loopback only. Approvals, secret cards, host notes and new messages react, so you can try the flow. The screenshots above come from it: with the demo running, `npm run screenshots` retakes them with headless Chrome (set `CHROME` if it isn't found; `npm run screenshots -- login` with the demo started `--signed-out`).
 
 ## Layout
 
@@ -235,7 +245,7 @@ src/server/        Fastify server
 src/shared/        protocol types shared by server and web
 src/web/           React dashboard (motion animations)
 deploy/            install.sh, systemd unit, sudoers example, Traefik example
-scripts/           git hooks, publishing helper, demo server
+scripts/           git hooks, publishing helper, demo server and screenshots
 docs/screenshots/  README images (taken from the demo)
 test/              vitest unit tests
 ```
