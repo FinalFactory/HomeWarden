@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluatePolicy, isSecretPath, summarizeTool, toolDetail } from "../src/server/agent/policy.js";
-import { PLACE_SECRET_TOOL, REQUEST_SECRET_TOOL } from "../src/server/agent/secrets.js";
+import { PLACE_SECRET_TOOL, READ_HOST_NOTE_TOOL, REQUEST_SECRET_TOOL, WRITE_HOST_NOTE_TOOL } from "../src/server/agent/toolNames.js";
 import { MAX_PLACE_CONTENT } from "../src/server/agent/policy.js";
 
 const ctx = { protectedDirs: ["/var/lib/homewarden", "/opt/homewarden"] };
@@ -231,6 +231,30 @@ K={{secret:k}}` })).toBe("deny");
     expect(summarizeTool(PLACE_SECRET_TOOL, { secret: "k", host: "pve1", path: "/opt/a/.env", content: "x", append: true })).toBe("secret k → pve1:/opt/a/.env (append)");
     expect(summarizeTool(PLACE_SECRET_TOOL, { secret: "k", path: "/opt/a/config.yml" })).toBe("secret k → /opt/a/config.yml (fill placeholder)");
     expect(summarizeTool(REQUEST_SECRET_TOOL, { name: "k", reason: "for frigate" })).toBe("ask the owner for secret k: for frigate");
+  });
+});
+
+describe("host note tools", () => {
+  const sealed = { ...ctx, sealedPaths: ["/opt/paperless/.env"] };
+
+  it("allows reading and writing notes: they touch no file, host or command", () => {
+    expect(evaluatePolicy(READ_HOST_NOTE_TOOL, {}, ctx).verdict).toBe("allow");
+    expect(evaluatePolicy(READ_HOST_NOTE_TOOL, { host: "pve1" }, ctx).verdict).toBe("allow");
+    expect(evaluatePolicy(WRITE_HOST_NOTE_TOOL, { host: "pve1", content: "## CT 105\n- Update: ./update.sh", revision: 0 }, ctx).verdict).toBe("allow");
+    // Paths in the text are only words: naming a sealed or secret file in a note reads nothing.
+    const content = "## Paperless\n- Secrets in /opt/paperless/.env (sealed)";
+    expect(evaluatePolicy(WRITE_HOST_NOTE_TOOL, { host: "docker1", content, revision: 2 }, sealed).verdict).toBe("allow");
+  });
+
+  it("still reviews other MCP tools", () => {
+    expect(evaluatePolicy("mcp__homewarden__unknown_tool", { host: "pve1" }, ctx).verdict).toBe("review");
+    expect(evaluatePolicy("mcp__other__write_host_note", { host: "pve1" }, ctx).verdict).toBe("review");
+  });
+
+  it("summarizes note calls", () => {
+    expect(summarizeTool(READ_HOST_NOTE_TOOL, {})).toBe("overview of all host notes");
+    expect(summarizeTool(READ_HOST_NOTE_TOOL, { host: "pve1" })).toBe("host note of pve1");
+    expect(summarizeTool(WRITE_HOST_NOTE_TOOL, { host: "pve1", content: "abc", revision: 1 })).toBe("host note of pve1 (3 characters)");
   });
 });
 

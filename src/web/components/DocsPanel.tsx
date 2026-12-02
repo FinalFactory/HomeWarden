@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { DocChange } from "../../shared/protocol";
+import type { DocChange, DocSource } from "../../shared/protocol";
+import { timeAgo } from "./ChatSwitcher";
 import { DiffView } from "./DiffView";
 
 interface FileEntry {
@@ -17,6 +18,12 @@ function groupByFile(docs: DocChange[]): FileEntry[] {
     .sort((a, b) => b.latest.time - a.latest.time);
 }
 
+const SOURCE_TAG: Record<DocSource, { label: string; className: string }> = {
+  tool: { label: "tool", className: "tag-tool" },
+  filesystem: { label: "shell", className: "tag-fs" },
+  owner: { label: "you", className: "tag-owner" },
+};
+
 function baseName(p: string) {
   return p.split(/[\\/]/).pop() ?? p;
 }
@@ -25,14 +32,6 @@ function dirName(p: string) {
   const parts = p.split(/[\\/]/);
   parts.pop();
   return parts.join("/");
-}
-
-function timeAgo(t: number) {
-  const s = Math.round((Date.now() - t) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return new Date(t).toLocaleDateString();
 }
 
 export function DocsPanel({ docs }: { docs: DocChange[] }) {
@@ -111,7 +110,7 @@ export function DocsPanel({ docs }: { docs: DocChange[] }) {
                   <strong>{baseName(file.path)}</strong>
                 </div>
                 <div className="doc-sub">
-                  <span className={`tag ${change.source === "tool" ? "tag-tool" : "tag-fs"}`}>{change.tool ?? (change.source === "tool" ? "tool" : "shell")}</span>
+                  <span className={`tag ${SOURCE_TAG[change.source].className}`}>{change.tool ?? SOURCE_TAG[change.source].label}</span>
                   <span className="muted">{timeAgo(change.time)}</span>
                 </div>
               </div>

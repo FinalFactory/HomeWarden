@@ -7,11 +7,15 @@ import {
   type AgentSettings,
   type Effort,
   type HostInfo,
+  LIMITS,
   type HostKind,
+  type HostNote,
   type HostSetup,
   type SealedFile,
 } from "../../shared/protocol";
-import { api, type HostInput, type HostsInfo, type SettingsInfo, type TestResult } from "../api";
+import { api, ApiError, type HostInput, type HostsInfo, type SettingsInfo, type TestResult } from "../api";
+import { timeAgo } from "./ChatSwitcher";
+import { RichText } from "./RichText";
 
 export type SettingsTab = "models" | "hosts" | "secrets";
 
@@ -263,7 +267,8 @@ function HostsTab() {
               <li key={h.id} className="row-button" onClick={() => setView({ kind: "detail", id: h.id })}>
                 <div>
                   <strong>
-                    {h.name} {h.fingerprint ? <span className="tag tag-new">ready</span> : <span className="tag tag-del">needs setup</span>}
+                    {h.name} {h.fingerprint ? <span className="tag tag-new">ready</span> : <span className="tag tag-del">needs setup</span>}{" "}
+                    {data.withNotes.includes(h.id) && <span className="tag tag-tool">note</span>}
                   </strong>
                   <span className="muted small">
                     {KINDS[h.kind].label}
@@ -624,7 +629,125 @@ function HostDetail(props: { host: HostInfo; onBack: () => void; onEdit: () => v
         )}
       </AnimatePresence>
       {error && <p className="alert">{error}</p>}
+
+      <HostNoteSection host={host} onSaved={props.onChanged} />
     </>
+  );
+}
+
+/** The host's Markdown note: what the agent (and you) learned about the machine. */
+function HostNoteSection(props: { host: HostInfo; onSaved: () => Promise<void> }) {
+  const { host } = props;
+  const [note, setNote] = useState<HostNote | null | undefined>(undefined);
+  /** Text being edited; null while viewing. */
+  const [draft, setDraft] = useState<string | null>(null);
+  /** Someone else saved while the draft was open: their version is shown above the editor. */
+  const [conflict, setConflict] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setNote((await api.get<{ note: HostNote | null }>(`/api/hosts/${host.id}/note`)).note);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [host.id]);
+  useEffect(() => void load(), [load]);
+
+  async function save() {
+    if (draft === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<{ note: HostNote | null }>(`/api/hosts/${host.id}/note`, { content: draft, revision: note?.revision ?? 0 });
+      setNote(r.note);
+      setDraft(null);
+      setConflict(false);
+      await props.onSaved();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        // Keep the draft and load the newer version, so the next save is a deliberate overwrite.
+        setConflict(true);
+        await load();
+        setError("The note was saved by someone else while you edited it. Their version is shown above; merge what you need, then save again.");
+      } else {
+        setError((e as Error).message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const cancel = () => {
+    setDraft(null);
+    setConflict(false);
+    setError(null);
+  };
+  const content = note?.content ?? "";
+  const by = note && (note.updatedBy === "agent" ? "Written by the agent" : "Edited by you");
+
+  return (
+    <section className="dialog-section">
+      <div className="section-head">
+        <h3>Notes</h3>
+        {draft === null && note !== undefined && (
+          <button className="btn btn-ghost btn-sm" onClick={() => setDraft(content)}>
+            {content ? "Edit" : "Write note"}
+          </button>
+        )}
+      </div>
+      {note === undefined ? (
+        !error && <div className="spinner" aria-label="Loading" />
+      ) : draft === null ? (
+        content ? (
+          <>
+            <div className="note-view">
+              <RichText text={content} />
+            </div>
+            <span className="muted small">
+              {by} · {timeAgo(note!.updatedAt)} · revision {note!.revision}
+            </span>
+          </>
+        ) : (
+          <p className="muted small">
+            No note yet. The agent writes down what it learns about {host.name}: which services and guests run there, their paths, how to
+            update them. You can write one too.
+          </p>
+        )
+      ) : (
+        <>
+          {conflict && content && (
+            <div className="note-view">
+              <RichText text={content} />
+            </div>
+          )}
+          <textarea
+            className="note-edit"
+            value={draft}
+            maxLength={LIMITS.hostNoteChars}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={"## CT 105 – Paperless\n- Compose: /opt/paperless/compose.yaml\n- Update: docker compose pull && docker compose up -d"}
+            aria-label={`Note for ${host.name}`}
+            autoFocus
+          />
+          <div className="note-meta">
+            <span className="hint">
+              Markdown. The agent reads it and checks it before relying on it. No secrets. {draft.length}/{LIMITS.hostNoteChars}
+            </span>
+            <div className="row-actions">
+              <button className="btn btn-ghost btn-sm" onClick={cancel} disabled={busy}>
+                Cancel
+              </button>
+              <button className="btn btn-primary btn-sm" onClick={() => void save()} disabled={busy}>
+                {busy ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      {error && <p className="alert">{error}</p>}
+    </section>
   );
 }
 

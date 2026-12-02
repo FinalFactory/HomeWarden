@@ -66,6 +66,8 @@ export interface HostsInfo {
   hosts: HostInfo[];
   /** The agent's public key; null when HomeWarden could not create one. */
   publicKey: string | null;
+  /** Ids of hosts that have a note. */
+  withNotes: string[];
 }
 
 export interface HostInput {

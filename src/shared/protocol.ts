@@ -82,7 +82,8 @@ export interface SealedFile {
 /** Secret names: also the placeholder in files, {{secret:NAME}}. */
 export const SECRET_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,47}$/;
 
-export type DocSource = "tool" | "filesystem";
+/** tool: the agent's tool call. filesystem: the workspace watcher. owner: an edit in the dashboard. */
+export type DocSource = "tool" | "filesystem" | "owner";
 
 export interface DocChange {
   id: string;
@@ -185,6 +186,22 @@ export interface HostInfo {
   createdAt: number;
 }
 
+/**
+ * Markdown notes about one host, kept by the agent and the owner: what runs there, paths, how
+ * to update it. Hints, not facts: the agent checks them before relying on them.
+ */
+export interface HostNote {
+  hostId: string;
+  /** Empty once cleared; the record stays so the revision keeps counting. */
+  content: string;
+  /** Bumped on every save. A save names the revision it started from, so no edit is lost. */
+  revision: number;
+  updatedAt: number;
+  updatedBy: "agent" | "owner";
+  /** Chat whose agent wrote it last. */
+  conversationId?: string;
+}
+
 export interface SetupBlock {
   /** Where to paste or run it, e.g. "On the Proxmox host"; omitted for a single block. */
   label?: string;
@@ -253,4 +270,6 @@ export const LIMITS = {
   secretMinChars: 8,
   secretMaxChars: 16_384,
   secretReasonChars: 300,
+  /** One host note; the agent reads it whole, so keep it to a page or two. */
+  hostNoteChars: 8_000,
 } as const;

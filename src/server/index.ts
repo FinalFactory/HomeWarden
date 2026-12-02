@@ -9,7 +9,7 @@ import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
 import { z } from "zod";
-import { LIMITS, SECRET_NAME_RE, type ServerEvent } from "../shared/protocol.js";
+import { LIMITS, SECRET_NAME_RE, type DocChange, type ServerEvent } from "../shared/protocol.js";
 import { loadConfig } from "./config.js";
 import { ensurePrivateDir, JsonLines } from "./store.js";
 import { EnrollmentCodes } from "./auth/enroll.js";
@@ -24,6 +24,7 @@ import { Worker } from "./agent/worker.js";
 import { SECRET_TTL_MS, SecretVault } from "./agent/secrets.js";
 import { registerAdminRoutes } from "./adminRoutes.js";
 import { createAnthropicClient } from "./anthropic.js";
+import { HostNotes } from "./hostNotes.js";
 import { Hosts } from "./hosts.js";
 import { ModelCatalog, SettingsStore } from "./settings.js";
 
@@ -66,9 +67,11 @@ const policyContext = {
   },
 };
 const gate = new Gate(hub, checker, audit, policyContext, config.approvalTimeoutMs);
+const addDoc = (change: DocChange) => hub.addDoc(secrets.redactDoc(change));
 // Sealed files never show up in Live documents: after the value expires nothing could hide it.
-const docs = new DocTracker((change) => hub.addDoc(secrets.redactDoc(change)), (file) => isProtected(file) || secrets.isSealed(file));
-const worker = new Worker(config, hub, gate, docs, audit, settings, hosts, secrets);
+const docs = new DocTracker(addDoc, (file) => isProtected(file) || secrets.isSealed(file));
+const notes = new HostNotes(config.dataDir, hosts, addDoc);
+const worker = new Worker(config, hub, gate, docs, audit, settings, hosts, secrets, notes);
 settings.onChange((s) => {
   hub.setSettings(s);
   worker.applySettings(s);
@@ -127,7 +130,7 @@ app.addHook("onRequest", async (req, reply) => {
 });
 
 registerAuthRoutes(app, { config, passkeys, sessions, enroll, audit });
-registerAdminRoutes(app, { sessions, settings, catalog, hosts, audit, secrets });
+registerAdminRoutes(app, { sessions, settings, catalog, hosts, audit, secrets, notes });
 
 const ConversationId = z.string().uuid();
 const ClientEventSchema = z.discriminatedUnion("type", [

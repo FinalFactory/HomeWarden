@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import { EFFORTS } from "../shared/protocol.js";
+import { EFFORTS, LIMITS } from "../shared/protocol.js";
 import { requireSession } from "./auth/routes.js";
 import type { SessionStore } from "./auth/sessions.js";
+import { NoteError, type HostNotes } from "./hostNotes.js";
 import { HostError, HostInputSchema, type Hosts } from "./hosts.js";
 import { SettingsSchema, type ModelCatalog, type SettingsStore } from "./settings.js";
 import type { JsonLines } from "./store.js";
@@ -15,6 +16,7 @@ export interface AdminDeps {
   hosts: Hosts;
   audit: JsonLines;
   secrets: SecretVault;
+  notes: HostNotes;
 }
 
 /** Spawns ssh/ssh-keyscan, so keep it modest. */
@@ -22,10 +24,12 @@ const sshRateLimit = { rateLimit: { max: 20, timeWindow: "1 minute" } };
 const IdParams = z.object({ id: z.string().uuid() });
 const UnsealBody = z.object({ target: z.string().min(1).max(4_096) });
 const TrustBody = z.object({ fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/) });
+// Line endings may grow the text on the way; the store checks the real limit.
+const NoteBody = z.object({ content: z.string().max(LIMITS.hostNoteChars * 2), revision: z.number().int().min(0) });
 
-/** Settings (models/effort), SSH hosts and sealed secret files. Every route needs a signed-in session. */
+/** Settings (models/effort), SSH hosts with their notes and sealed secret files. Every route needs a signed-in session. */
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void {
-  const { settings, catalog, hosts, audit, secrets } = deps;
+  const { settings, catalog, hosts, audit, secrets, notes } = deps;
   const auth = { preHandler: requireSession(deps.sessions) };
 
   app.get("/api/settings", auth, async () => ({
@@ -42,7 +46,28 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     return { settings: next };
   });
 
-  app.get("/api/hosts", auth, async () => ({ hosts: hosts.list(), publicKey: hosts.publicKey() }));
+  app.get("/api/hosts", auth, async () => ({ hosts: hosts.list(), publicKey: hosts.publicKey(), withNotes: notes.withContent() }));
+
+  app.get("/api/hosts/:id/note", auth, async (req, reply) =>
+    handle(reply, () => {
+      const { id } = IdParams.parse(req.params);
+      if (!hosts.list().some((h) => h.id === id)) throw new HostError("Unknown host.", 404);
+      return { note: notes.get(id) };
+    }),
+  );
+
+  app.post("/api/hosts/:id/note", auth, async (req, reply) =>
+    handle(reply, () => {
+      const { id } = IdParams.parse(req.params);
+      const { content, revision } = NoteBody.parse(req.body);
+      const note = notes.save(id, content, revision, { by: "owner" });
+      const name = hosts.list().find((h) => h.id === id)?.name;
+      if (note && note.revision > revision) {
+        audit.append({ event: "host.note", name, revision: note.revision, chars: note.content.length, by: req.session!.deviceName });
+      }
+      return { note };
+    }),
+  );
 
   app.post("/api/hosts", auth, async (req, reply) =>
     handle(reply, () => {
@@ -65,6 +90,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     handle(reply, () => {
       const { id } = IdParams.parse(req.params);
       hosts.remove(id);
+      notes.remove(id);
       audit.append({ event: "host.removed", id, by: req.session!.deviceName });
       return { ok: true };
     }),
@@ -112,7 +138,7 @@ async function handle(reply: FastifyReply, fn: () => unknown): Promise<unknown> 
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof HostError) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof HostError || err instanceof NoteError) return reply.code(err.status).send({ error: err.message });
     if (err instanceof z.ZodError) return reply.code(400).send({ error: "Invalid request." });
     throw err;
   }

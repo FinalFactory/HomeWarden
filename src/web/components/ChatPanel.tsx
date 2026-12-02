@@ -4,6 +4,8 @@ import type { AgentStatus, ChatItem, ClientEvent } from "../../shared/protocol";
 import { LIMITS } from "../../shared/protocol";
 import { PlusIcon } from "./ChatSwitcher";
 import { QuestionCard } from "./QuestionCard";
+import { RichText } from "./RichText";
+import { toolLabel } from "../toolLabel";
 import { KeyIcon, SecretCard, SecretForm } from "./SecretCard";
 
 interface Props {
@@ -192,7 +194,7 @@ function ToolRow({ tool }: { tool: NonNullable<ChatItem["tool"]> }) {
         aria-expanded={detail ? open : undefined}
         title={detail ? (open ? "Hide details" : "Show the full input") : tool.summary}
       >
-        <span className="tool-name">{tool.name}</span>
+        <span className="tool-name">{toolLabel(tool.name)}</span>
         <code>{tool.summary}</code>
         {detail && <Chevron open={open} />}
       </button>
@@ -212,63 +214,6 @@ function Chevron({ open }: { open: boolean }) {
     <svg className="tool-chevron" style={{ transform: open ? "rotate(180deg)" : undefined }} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="m6 9 6 6 6-6" />
     </svg>
-  );
-}
-
-/** Minimal, safe markdown: fenced code, inline code, bold. No HTML is ever injected. */
-function RichText({ text }: { text: string }) {
-  const parts = text.split(/```/);
-  return (
-    <>
-      {parts.map((part, i) => {
-        if (i % 2 === 1) {
-          const nl = part.indexOf("\n");
-          const body = nl >= 0 ? part.slice(nl + 1) : part;
-          return (
-            <pre key={i} className="code-block">
-              <code>{body.replace(/\n$/, "")}</code>
-            </pre>
-          );
-        }
-        return part.split(/\n{2,}/).map((para, j) =>
-          para.trim() ? (
-            <p key={`${i}-${j}`}>
-              <Inline text={para} />
-            </p>
-          ) : null,
-        );
-      })}
-    </>
-  );
-}
-
-function Inline({ text }: { text: string }) {
-  const out: ReactNode[] = [];
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let k = 0;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push(withBreaks(text.slice(last, m.index), k++));
-    const token = m[0];
-    out.push(token.startsWith("`") ? <code key={k++}>{token.slice(1, -1)}</code> : <strong key={k++}>{token.slice(2, -2)}</strong>);
-    last = m.index + token.length;
-  }
-  if (last < text.length) out.push(withBreaks(text.slice(last), k++));
-  return <>{out}</>;
-}
-
-function withBreaks(s: string, key: number) {
-  const lines = s.split("\n");
-  return (
-    <span key={key}>
-      {lines.map((l, i) => (
-        <span key={i}>
-          {i > 0 && <br />}
-          {l}
-        </span>
-      ))}
-    </span>
   );
 }
 

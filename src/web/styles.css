@@ -627,6 +627,19 @@ textarea:focus {
   border-radius: 5px;
 }
 
+.msg ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.msg ul:last-child {
+  margin-bottom: 0;
+}
+
+.md-h {
+  font-weight: 700;
+}
+
 .msg-user {
   align-self: flex-end;
   background: linear-gradient(135deg, rgba(94, 234, 212, 0.18), rgba(129, 140, 248, 0.2));
@@ -2125,6 +2138,69 @@ select:focus {
   border: 1px solid var(--border-strong);
   color: var(--amber);
   word-break: break-all;
+}
+
+/* Host notes */
+
+.note-view {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.note-view p,
+.note-view ul {
+  margin: 0 0 8px;
+}
+
+.note-view > :last-child {
+  margin-bottom: 0;
+}
+
+.note-view ul {
+  padding-left: 18px;
+}
+
+.note-view code {
+  font-size: 12px;
+  background: rgba(148, 163, 184, 0.12);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.note-view .md-h {
+  margin-top: 12px;
+  color: var(--teal);
+}
+
+.note-view .md-h:first-child {
+  margin-top: 0;
+}
+
+.note-edit {
+  width: 100%;
+  min-height: 260px;
+  resize: vertical;
+  font: 12.5px/1.5 var(--mono);
+}
+
+.note-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tag-owner {
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--amber);
 }
 
 .success {

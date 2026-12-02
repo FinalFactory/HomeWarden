@@ -5,13 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../src/server/config.js";
 import type { Gate } from "../src/server/agent/gate.js";
 import type { DocTracker } from "../src/server/agent/docs.js";
+import { HostNotes } from "../src/server/hostNotes.js";
 import type { Hosts } from "../src/server/hosts.js";
 import { SecretVault } from "../src/server/agent/secrets.js";
 import { Hub } from "../src/server/hub.js";
 import type { SettingsStore } from "../src/server/settings.js";
 import type { JsonLines } from "../src/server/store.js";
 import { Worker } from "../src/server/agent/worker.js";
-import type { AgentSettings } from "../src/shared/protocol.js";
+import type { AgentSettings, HostInfo } from "../src/shared/protocol.js";
 
 interface Call {
   options: {
@@ -19,7 +20,7 @@ interface Call {
     sessionId?: string;
     cwd?: string;
     settings?: { autoMemoryEnabled?: boolean; autoMemoryDirectory?: string; autoDreamEnabled?: boolean };
-    mcpServers?: Record<string, { name: string }>;
+    mcpServers?: Record<string, { name: string; tools: string[] }>;
     hooks?: Record<string, Array<{ hooks: Array<(input: unknown) => Promise<Record<string, unknown>>> }>>;
   };
   prompts: string[];
@@ -46,7 +47,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     }
     return Object.assign(run(), { interrupt: async () => {}, setModel: async () => {}, applyFlagSettings: async () => {} });
   },
-  createSdkMcpServer: (o: { name: string }) => ({ type: "sdk", name: o.name }),
+  createSdkMcpServer: (o: { name: string; tools: Array<{ name: string }> }) => ({ type: "sdk", name: o.name, tools: o.tools.map((t) => t.name) }),
   tool: (name: string) => ({ name }),
 }));
 
@@ -86,6 +87,8 @@ function setup(maxActiveChats = 3) {
   });
   // A chat message counts as the answer while the agent waits on a question.
   const gate = { cancelAll: () => {}, hasPending: () => false, replyInChat: (_id: string, text: string) => text.startsWith("answer:") } as unknown as Gate;
+  const hostList = [{ id: "pve1-id", name: "pve1" } as HostInfo];
+  const notes = new HostNotes(dir, { list: () => hostList }, () => {});
   const worker = new Worker(
     config,
     hub,
@@ -95,9 +98,10 @@ function setup(maxActiveChats = 3) {
     { get: () => settings } as unknown as SettingsStore,
     { version: 0, prompt: () => "" } as unknown as Hosts,
     secrets,
+    notes,
   );
   workers.push(worker);
-  return { hub, worker, config, secrets };
+  return { hub, worker, config, secrets, notes };
 }
 
 const texts = (hub: Hub, id: string, role: string) =>
@@ -184,11 +188,12 @@ describe("Worker", () => {
     const VALUE = "sk-test-0123456789abcdef";
     const hook = (call: Call, event: string) => call.options.hooks![event][0].hooks[0];
 
-    it("gives the agent the secret tools", async () => {
+    it("gives the agent the secret and host note tools on one server", async () => {
       const { worker } = setup();
       worker.send(A, "hello");
       await vi.waitFor(() => expect(calls).toHaveLength(1));
       expect(Object.keys(calls[0].options.mcpServers ?? {})).toEqual(["homewarden"]);
+      expect(calls[0].options.mcpServers?.homewarden.tools).toEqual(["request_secret", "place_secret", "read_host_note", "write_host_note"]);
     });
 
     it("hides a held value in tool output before the model reads it", async () => {
@@ -241,6 +246,38 @@ describe("Worker", () => {
       secrets.provide(A, "API_KEY", VALUE);
       worker.remove(A);
       expect(secrets.findIn(VALUE)).toBeNull();
+    });
+  });
+
+  describe("host notes", () => {
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+
+    it("tells a resumed chat which notes the owner or another chat changed meanwhile", async () => {
+      const { hub, worker, notes } = setup();
+      worker.send(A, "hello");
+      await vi.waitFor(() => expect(hub.statusOf(A)).toBe("idle"));
+      await vi.waitFor(() => expect(hub.get(A)?.agentSessionId).toBeTruthy());
+      await tick();
+      notes.save("pve1-id", "## Guests", 0, { by: "owner" });
+
+      worker.send(A, "update paperless");
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
+      expect(calls[1].prompts[0]).toMatch(/host notes changed since you last looked: pve1 \(by the owner\)[\s\S]*\[Owner message:\]\nupdate paperless$/);
+      // The owner's message is stored as typed: the checker never sees the note.
+      expect(texts(hub, A, "user")).toEqual(["hello", "update paperless"]);
+    });
+
+    it("does not announce the chat's own note edits", async () => {
+      const { hub, worker, notes } = setup();
+      worker.send(A, "hello");
+      await vi.waitFor(() => expect(hub.statusOf(A)).toBe("idle"));
+      await vi.waitFor(() => expect(hub.get(A)?.agentSessionId).toBeTruthy());
+      await tick();
+      notes.save("pve1-id", "## Guests", 0, { by: "agent", conversationId: A });
+
+      worker.send(A, "next");
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
+      expect(calls[1].prompts[0]).toBe("next");
     });
   });
 });

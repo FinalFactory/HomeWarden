@@ -1,6 +1,6 @@
 import path from "node:path";
 import { LIMITS } from "../../shared/protocol.js";
-import { PLACE_SECRET_TOOL, REQUEST_SECRET_TOOL } from "./secrets.js";
+import { PLACE_SECRET_TOOL, READ_HOST_NOTE_TOOL, REQUEST_SECRET_TOOL, WRITE_HOST_NOTE_TOOL } from "./toolNames.js";
 
 /**
  * Deterministic rules that run before any model sees an action.
@@ -203,6 +203,10 @@ export function evaluatePolicy(toolName: string, input: Record<string, unknown>,
     }
     return { verdict: "ask", reason: "Writes a secret into a file." };
   }
+  // Host notes are HomeWarden's own records: no file, no host and no command is touched. Writes
+  // are audited, shown in Live documents and visible to the owner, who can edit them back.
+  if (toolName === READ_HOST_NOTE_TOOL) return { verdict: "allow", reason: "Reads a host note." };
+  if (toolName === WRITE_HOST_NOTE_TOOL) return { verdict: "allow", reason: "Updates a host note; changes nothing on any machine." };
 
   // Paths in any field: protected directories are off limits for every tool.
   const allText = JSON.stringify(input);
@@ -316,6 +320,12 @@ export function summarizeTool(toolName: string, input: Record<string, unknown>):
     }
     case REQUEST_SECRET_TOOL:
       text = `ask the owner for secret ${s("name")}: ${s("reason")}`;
+      break;
+    case READ_HOST_NOTE_TOOL:
+      text = s("host") ? `host note of ${s("host")}` : "overview of all host notes";
+      break;
+    case WRITE_HOST_NOTE_TOOL:
+      text = `host note of ${s("host")} (${s("content").length} characters)`;
       break;
     default:
       text = JSON.stringify(input);

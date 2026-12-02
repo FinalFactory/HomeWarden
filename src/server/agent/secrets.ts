@@ -3,18 +3,14 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { LIMITS, SECRET_NAME_RE, type ChatItem, type DocChange, type SealedFile, type SecretCard, type SecretState } from "../../shared/protocol.js";
 import type { Hub } from "../hub.js";
 import { JsonFile, type JsonLines } from "../store.js";
+import { guarded, textResult, type AgentTool } from "./tools.js";
 
 const execFileAsync = promisify(execFile);
-
-/** In-process MCP server with the agent's secret tools; tool names are mcp__<server>__<tool>. */
-export const SECRET_SERVER = "homewarden";
-export const REQUEST_SECRET_TOOL = `mcp__${SECRET_SERVER}__request_secret`;
-export const PLACE_SECRET_TOOL = `mcp__${SECRET_SERVER}__place_secret`;
 
 /** How long a provided value stays in memory. */
 export const SECRET_TTL_MS = 60 * 60_000;
@@ -572,46 +568,30 @@ const PLACE_DESCRIPTION = `Write a stored secret into a file, on this machine or
 Prefer a dedicated secrets file (.env, Home Assistant secrets.yaml, a token file) and reference it from configs: afterwards the file is sealed, so you can no longer read or edit it. Files git would commit are refused.`;
 
 /** The secret tools for one chat's agent. */
-export function secretTools(vault: SecretVault, conversationId: string) {
-  return createSdkMcpServer({
-    name: SECRET_SERVER,
-    version: "1.0.0",
-    alwaysLoad: true,
-    tools: [
-      tool(
-        "request_secret",
-        REQUEST_DESCRIPTION,
-        {
-          name: z.string().regex(SECRET_NAME_RE).describe("Identifier, e.g. frigate_api_key. Letters, digits, _ . -"),
-          reason: z.string().max(LIMITS.secretReasonChars).describe("One sentence for the owner: what it is for and where it will go."),
-        },
-        async (args, extra) => text(await vault.request(conversationId, args.name, args.reason, signalOf(extra))),
-      ),
-      tool(
-        "place_secret",
-        PLACE_DESCRIPTION,
-        {
-          secret: z.string().regex(SECRET_NAME_RE).describe("Name of a stored secret."),
-          path: z.string().describe("Absolute path of the file."),
-          host: z.string().optional().describe("SSH host name from your host list; omit for this machine."),
-          content: z.string().optional().describe(`File content with ${placeholder("NAME")} in it.`),
-          append: z.boolean().optional().describe("Append content instead of replacing the file."),
-        },
-        async (args) => {
-          try {
-            return text(await vault.place(conversationId, args));
-          } catch (err) {
-            if (err instanceof SecretError) return { content: [{ type: "text" as const, text: err.message }], isError: true };
-            throw err;
-          }
-        },
-      ),
-    ],
-  });
-}
-
-function text(t: string) {
-  return { content: [{ type: "text" as const, text: t }] };
+export function secretTools(vault: SecretVault, conversationId: string): AgentTool[] {
+  return [
+    tool(
+      "request_secret",
+      REQUEST_DESCRIPTION,
+      {
+        name: z.string().regex(SECRET_NAME_RE).describe("Identifier, e.g. frigate_api_key. Letters, digits, _ . -"),
+        reason: z.string().max(LIMITS.secretReasonChars).describe("One sentence for the owner: what it is for and where it will go."),
+      },
+      async (args, extra) => textResult(await vault.request(conversationId, args.name, args.reason, signalOf(extra))),
+    ),
+    tool(
+      "place_secret",
+      PLACE_DESCRIPTION,
+      {
+        secret: z.string().regex(SECRET_NAME_RE).describe("Name of a stored secret."),
+        path: z.string().describe("Absolute path of the file."),
+        host: z.string().optional().describe("SSH host name from your host list; omit for this machine."),
+        content: z.string().optional().describe(`File content with ${placeholder("NAME")} in it.`),
+        append: z.boolean().optional().describe("Append content instead of replacing the file."),
+      },
+      (args) => guarded(SecretError, () => vault.place(conversationId, args)),
+    ),
+  ];
 }
 
 function signalOf(extra: unknown): AbortSignal {

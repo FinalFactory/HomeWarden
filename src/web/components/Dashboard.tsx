@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { api } from "../api";
+import { toolLabel } from "../toolLabel";
 import { useLive } from "../useLive";
 import { Logo } from "./Logo";
 import { ChatPanel } from "./ChatPanel";
@@ -112,7 +113,7 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
       if (notified.current.has(w.id)) continue;
       notified.current.add(w.id);
       if (document.visibilityState !== "visible") {
-        new Notification("HomeWarden needs your approval", { body: `${w.tool}: ${w.summary}`, tag: w.id });
+        new Notification("HomeWarden needs your approval", { body: `${toolLabel(w.tool)}: ${w.summary}`, tag: w.id });
       }
     }
   }, [waiting, notify]);

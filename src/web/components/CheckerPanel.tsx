@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { CheckEntry, CheckStage, ClientEvent } from "../../shared/protocol";
+import { toolLabel } from "../toolLabel";
 
 type Filter = "all" | "attention";
 
@@ -102,7 +103,7 @@ function CheckCard({ entry, send, chatTitles, onOpenChat }: { entry: CheckEntry;
         <StatusIcon status={entry.status} />
         <div className="check-title">
           <div className="check-tool">
-            <span>{entry.tool}</span>
+            <span>{toolLabel(entry.tool)}</span>
             {entry.risk && <span className={`risk risk-${entry.risk}`}>{entry.risk}</span>}
           </div>
           <code className="check-summary">{entry.summary}</code>
