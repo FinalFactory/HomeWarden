@@ -10,8 +10,22 @@ export function ensurePrivateDir(dir: string): void {
 /** Writes a file atomically (temp file + rename) with mode 0600. */
 export function writePrivateFile(file: string, content: string): void {
   const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, content, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* best effort cleanup */
+    }
+    throw err;
+  }
+}
+
+export interface JsonFileOptions {
+  /** Omit pretty-printing whitespace (smaller & faster for large state files). */
+  compact?: boolean;
 }
 
 /**
@@ -20,9 +34,13 @@ export function writePrivateFile(file: string, content: string): void {
  * `enroll` CLI) can update the same file.
  */
 export class JsonFile<T> {
+  private generation = 0;
+  private pending: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly file: string,
     private readonly fallback: () => T,
+    private readonly opts: JsonFileOptions = {},
   ) {
     ensurePrivateDir(path.dirname(file));
   }
@@ -37,7 +55,37 @@ export class JsonFile<T> {
   }
 
   write(value: T): void {
-    writePrivateFile(this.file, JSON.stringify(value, null, 2));
+    const content = this.serialize(value);
+    this.generation++;
+    writePrivateFile(this.file, content);
+  }
+
+  /**
+   * Atomic async write with serialized ordering and generation tracking, so a stale
+   * in-flight async write can never overwrite a newer async or synchronous write.
+   */
+  writeAsync(value: T): Promise<void> {
+    const content = this.serialize(value);
+    const gen = ++this.generation;
+    const run = this.pending.then(async () => {
+      if (gen !== this.generation) return;
+      const tmp = `${this.file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+      try {
+        await fs.promises.writeFile(tmp, content, { mode: 0o600 });
+        if (gen !== this.generation) {
+          await fs.promises.unlink(tmp).catch(() => {});
+          return;
+        }
+        // Synchronous rename right after the generation check prevents a concurrent
+        // synchronous `write()` from racing with an in-flight libuv rename.
+        fs.renameSync(tmp, this.file);
+      } catch (err) {
+        await fs.promises.unlink(tmp).catch(() => {});
+        throw err;
+      }
+    });
+    this.pending = run.catch(() => {});
+    return run;
   }
 
   update(fn: (value: T) => T | void): T {
@@ -45,6 +93,10 @@ export class JsonFile<T> {
     const next = fn(current) ?? current;
     this.write(next);
     return next;
+  }
+
+  private serialize(value: T): string {
+    return this.opts.compact ? JSON.stringify(value) : JSON.stringify(value, null, 2);
   }
 }
 

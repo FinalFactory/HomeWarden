@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 /**
  * Minimal, safe Markdown: fenced code, headings, bullet lists, inline code, bold.
  * Everything is rendered as React text; no HTML is ever injected.
  */
-export function RichText({ text }: { text: string }) {
+export const RichText = memo(function RichText({ text }: { text: string }) {
   const parts = text.split(/```/);
   return (
     <>
@@ -22,7 +22,7 @@ export function RichText({ text }: { text: string }) {
       })}
     </>
   );
-}
+});
 
 /** Paragraphs (blank-line separated), `#` headings and `-`/`*` bullet lists. */
 function Blocks({ text }: { text: string }) {

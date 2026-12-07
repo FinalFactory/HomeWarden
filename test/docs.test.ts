@@ -58,4 +58,68 @@ describe("DocTracker", () => {
     await tracker.observe(link, "filesystem");
     expect(changes).toEqual([]);
   });
+
+  it("evicts oldest known entries in LRU order when exceeding the entry cap", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "hw-docs-"));
+    dirs.push(root);
+    const changes: DocChange[] = [];
+    const tracker = new DocTracker(
+      (c) => changes.push(c),
+      () => false,
+      { maxKnownEntries: 2 },
+    );
+
+    const f1 = path.join(root, "a.txt");
+    const f2 = path.join(root, "b.txt");
+    const f3 = path.join(root, "c.txt");
+    fs.writeFileSync(f1, "one");
+    fs.writeFileSync(f2, "two");
+    fs.writeFileSync(f3, "three");
+
+    tracker.seed(f1);
+    tracker.seed(f2);
+    // Touch f1 via observe (unchanged, so no diff emitted) to promote it ahead of f2.
+    await tracker.observe(f1, "filesystem");
+    expect(changes).toEqual([]);
+
+    // Adding f3 evicts the LRU entry (f2), keeping f1 and f3.
+    tracker.seed(f3);
+
+    // f1 is still known -> no diff emitted when unchanged.
+    await tracker.observe(f1, "filesystem");
+    expect(changes).toEqual([]);
+
+    // f2 was evicted -> observing it treats before as null (no git repo) and emits a change.
+    await tracker.observe(f2, "filesystem");
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ path: f2, before: null, after: "two" });
+  });
+
+  it("evicts oldest known entries when exceeding the total character cap", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "hw-docs-"));
+    dirs.push(root);
+    const changes: DocChange[] = [];
+    const tracker = new DocTracker(
+      (c) => changes.push(c),
+      () => false,
+      { maxKnownEntries: 10, maxKnownChars: 10 },
+    );
+
+    const f1 = path.join(root, "big1.txt");
+    const f2 = path.join(root, "big2.txt");
+    fs.writeFileSync(f1, "123456"); // 6 chars
+    fs.writeFileSync(f2, "abcdef"); // 6 chars -> total 12 > 10
+
+    tracker.seed(f1);
+    tracker.seed(f2); // evicts f1
+
+    // f2 is retained -> unchanged observe emits nothing.
+    await tracker.observe(f2, "filesystem");
+    expect(changes).toEqual([]);
+
+    // f1 was evicted -> unchanged observe treats before as null and emits a change.
+    await tracker.observe(f1, "filesystem");
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ path: f1, before: null, after: "123456" });
+  });
 });

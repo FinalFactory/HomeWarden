@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { LIMITS, type ConversationInfo } from "../../shared/protocol";
 
@@ -22,7 +22,7 @@ export function timeAgo(t: number): string {
 }
 
 /** Current chat title with a dropdown of all chats; a badge flags other chats that need you. */
-export function ChatSwitcher(props: Props) {
+export const ChatSwitcher = memo(function ChatSwitcher(props: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const active = props.conversations.find((c) => c.id === props.activeId);
@@ -98,7 +98,7 @@ export function ChatSwitcher(props: Props) {
       </AnimatePresence>
     </div>
   );
-}
+});
 
 function Row(props: {
   conversation: ConversationInfo;

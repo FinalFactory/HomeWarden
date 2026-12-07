@@ -18,11 +18,10 @@ export interface HubClient {
   send(event: ServerEvent): void;
 }
 
-const MAX_CHAT = 500;
-const MAX_CHECKS = 300;
-const MAX_DOCS = 100;
-export const MAX_CONVERSATIONS = 100;
+export const MAX_CONVERSATIONS = LIMITS.maxConversations;
 const PERSIST_DEBOUNCE_MS = 1_000;
+const DEFAULT_DOC_TTL_MS = 7 * 86_400_000;
+const DOC_PRUNE_INTERVAL_MS = 3_600_000;
 
 export interface ConversationRecord {
   id: string;
@@ -118,29 +117,45 @@ export class Hub {
   private docs: DocChange[];
   private checks: CheckEntry[];
   private settings: AgentSettings;
+  private readonly docTtlMs: number;
   private persistTimer: NodeJS.Timeout | null = null;
+  private pruneTimer: NodeJS.Timeout | null = null;
 
-  constructor(dataDir: string, settings: AgentSettings) {
-    this.file = new JsonFile<PersistedState | PersistedV1>(path.join(dataDir, "state.json"), () => ({
-      version: 2,
-      conversations: [],
-      docs: [],
-      checks: [],
-    }));
+  constructor(dataDir: string, settings: AgentSettings, opts?: { docTtlMs?: number }) {
+    this.docTtlMs = opts?.docTtlMs ?? DEFAULT_DOC_TTL_MS;
+    this.file = new JsonFile<PersistedState | PersistedV1>(
+      path.join(dataDir, "state.json"),
+      () => ({
+        version: 2,
+        conversations: [],
+        docs: [],
+        checks: [],
+      }),
+      { compact: true },
+    );
     const state = migrateState(this.file.read());
     for (const c of state.conversations) this.conversations.set(c.id, c);
     this.docs = state.docs;
     this.checks = state.checks;
     this.settings = settings;
+    if (this.pruneExpiredDocs().length > 0) this.flush();
+    if (this.docTtlMs > 0) {
+      this.pruneTimer = setInterval(() => {
+        this.pruneExpiredDocs();
+      }, DOC_PRUNE_INTERVAL_MS);
+      this.pruneTimer.unref();
+    }
   }
 
   addClient(client: HubClient): () => void {
+    const state = this.snapshot();
     this.clients.add(client);
-    client.send({ type: "snapshot", state: this.snapshot() });
+    client.send({ type: "snapshot", state });
     return () => this.clients.delete(client);
   }
 
   snapshot(): Snapshot {
+    this.pruneExpiredDocs();
     return { conversations: [...this.conversations.values()].map((c) => this.info(c)), docs: this.docs, checks: this.checks, settings: this.settings };
   }
 
@@ -177,9 +192,9 @@ export class Hub {
     return record;
   }
 
-  /** Oldest idle chats beyond MAX_CONVERSATIONS, for the caller to delete. */
+  /** Oldest idle chats beyond LIMITS.maxConversations, for the caller to delete. */
   overflow(keep: string): string[] {
-    const extra = this.conversations.size - MAX_CONVERSATIONS;
+    const extra = this.conversations.size - LIMITS.maxConversations;
     if (extra <= 0) return [];
     return [...this.conversations.values()]
       .filter((c) => c.id !== keep && this.statusOf(c.id) === "idle")
@@ -200,6 +215,7 @@ export class Hub {
   remove(id: string): boolean {
     if (!this.conversations.delete(id)) return false;
     this.status.delete(id);
+    this.docs = this.docs.filter((d) => d.conversationId !== id);
     this.emit({ type: "conversation.remove", id });
     return true;
   }
@@ -252,7 +268,7 @@ export class Hub {
   appendChat(id: string, item: ChatItem): void {
     const c = this.conversations.get(id);
     if (!c) return;
-    c.chat = [...c.chat, item].slice(-MAX_CHAT);
+    c.chat = [...c.chat, item].slice(-LIMITS.maxChat);
     c.updatedAt = item.time;
     this.emit({ type: "chat.append", conversationId: id, item });
   }
@@ -278,13 +294,49 @@ export class Hub {
   /* ---------- shared panels ---------- */
 
   addDoc(change: DocChange): void {
-    this.docs = [...this.docs, change].slice(-MAX_DOCS);
+    this.pruneExpiredDocs();
+    this.docs = [...this.docs, change].slice(-LIMITS.maxDocs);
     this.emit({ type: "doc.change", change });
+  }
+
+  closeDoc(docPath: string): boolean {
+    const next = this.docs.filter((d) => d.path !== docPath);
+    if (next.length === this.docs.length) return false;
+    this.docs = next;
+    this.emit({ type: "doc.remove", paths: [docPath] });
+    return true;
+  }
+
+  clearDocs(): boolean {
+    if (this.docs.length === 0) return false;
+    this.docs = [];
+    this.emit({ type: "docs.clear" });
+    return true;
+  }
+
+  /** Removes every document whose latest change is older than `docTtlMs`. */
+  pruneExpiredDocs(now = Date.now()): string[] {
+    if (this.docTtlMs <= 0 || this.docs.length === 0) return [];
+    const cutoff = now - this.docTtlMs;
+    const latestByPath = new Map<string, number>();
+    for (const d of this.docs) {
+      const prev = latestByPath.get(d.path);
+      if (prev === undefined || d.time > prev) latestByPath.set(d.path, d.time);
+    }
+    const expired = new Set<string>();
+    for (const [docPath, latest] of latestByPath) {
+      if (latest < cutoff) expired.add(docPath);
+    }
+    if (expired.size === 0) return [];
+    this.docs = this.docs.filter((d) => !expired.has(d.path));
+    const paths = [...expired];
+    this.emit({ type: "doc.remove", paths });
+    return paths;
   }
 
   upsertCheck(entry: CheckEntry): void {
     const exists = this.checks.some((c) => c.id === entry.id);
-    this.checks = exists ? this.checks.map((c) => (c.id === entry.id ? entry : c)) : [...this.checks, entry].slice(-MAX_CHECKS);
+    this.checks = exists ? this.checks.map((c) => (c.id === entry.id ? entry : c)) : [...this.checks, entry].slice(-LIMITS.maxChecks);
     this.emit({ type: "check.upsert", entry });
   }
 
@@ -293,10 +345,21 @@ export class Hub {
     this.emit({ type: "settings", settings }, false);
   }
 
+  stop(): void {
+    if (this.pruneTimer) clearInterval(this.pruneTimer);
+    this.pruneTimer = null;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+  }
+
   flush(): void {
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = null;
-    this.file.write({ version: 2, conversations: [...this.conversations.values()], docs: this.docs, checks: this.checks });
+    this.file.write(this.persistedState());
+  }
+
+  private persistedState(): PersistedState {
+    return { version: 2, conversations: [...this.conversations.values()], docs: this.docs, checks: this.checks };
   }
 
   private info(c: ConversationRecord): ConversationInfo {
@@ -314,6 +377,12 @@ export class Hub {
 
   private schedulePersist(): void {
     if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => this.flush(), PERSIST_DEBOUNCE_MS);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.file.writeAsync(this.persistedState()).catch((err) => {
+        console.error(`[hub] failed to persist state: ${(err as Error).message}`);
+      });
+    }, PERSIST_DEBOUNCE_MS);
+    this.persistTimer.unref();
   }
 }

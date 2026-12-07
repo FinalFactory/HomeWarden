@@ -22,7 +22,6 @@ export function SecretCard({ item, conversationId, send }: { item: ChatItem; con
   return (
     <motion.div
       className={`msg-secret ${open ? "open" : ""} ${held ? "held" : ""}`}
-      layout="position"
       initial={{ opacity: 0, y: 10, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: "spring", stiffness: 380, damping: 30 }}

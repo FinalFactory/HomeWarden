@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { DocChange, DocSource } from "../../shared/protocol";
 import { timeAgo } from "./ChatSwitcher";
@@ -12,7 +12,14 @@ interface FileEntry {
 
 function groupByFile(docs: DocChange[]): FileEntry[] {
   const map = new Map<string, DocChange[]>();
-  for (const d of docs) map.set(d.path, [...(map.get(d.path) ?? []), d]);
+  for (const d of docs) {
+    let list = map.get(d.path);
+    if (!list) {
+      list = [];
+      map.set(d.path, list);
+    }
+    list.push(d);
+  }
   return [...map.entries()]
     .map(([path, changes]) => ({ path, changes, latest: changes[changes.length - 1] }))
     .sort((a, b) => b.latest.time - a.latest.time);
@@ -34,11 +41,18 @@ function dirName(p: string) {
   return parts.join("/");
 }
 
-export function DocsPanel({ docs }: { docs: DocChange[] }) {
+interface DocsPanelProps {
+  docs: DocChange[];
+  onClose: (path: string) => void;
+  onClear: () => void;
+}
+
+export const DocsPanel = memo(function DocsPanel({ docs, onClose, onClear }: DocsPanelProps) {
   const files = useMemo(() => groupByFile(docs), [docs]);
   const [follow, setFollow] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
   const [step, setStep] = useState<number | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
 
   const newest = files[0];
   // Follow mode jumps to whatever file changed last.
@@ -49,15 +63,61 @@ export function DocsPanel({ docs }: { docs: DocChange[] }) {
     }
   }, [follow, newest?.latest.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // If the selected file was removed remotely (other tab, TTL prune, chat delete), fall back cleanly.
+  useEffect(() => {
+    if (selected && !files.some((f) => f.path === selected)) {
+      setSelected(newest?.path ?? null);
+      setStep(null);
+    }
+  }, [files, selected, newest]);
+
+  // Translate vertical mouse-wheel scrolling into horizontal scrolling on the overflowing file strip.
+  const hasFiles = files.length > 0;
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientWidth : e.deltaY;
+        el.scrollLeft += delta;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasFiles]);
+
   const file = files.find((f) => f.path === selected) ?? newest;
-  const index = file ? (step ?? file.changes.length - 1) : 0;
-  const change = file?.changes[Math.min(index, file.changes.length - 1)];
+  const index = file ? Math.min(step ?? file.changes.length - 1, file.changes.length - 1) : 0;
+  const change = file?.changes[index];
+
+  const handleClose = (path: string) => {
+    if (file?.path === path) {
+      const idx = files.findIndex((f) => f.path === path);
+      const neighbor = files[idx + 1] ?? files[idx - 1] ?? null;
+      setSelected(neighbor?.path ?? null);
+      setStep(null);
+    }
+    onClose(path);
+  };
+
+  const handleClear = () => {
+    setSelected(null);
+    setStep(null);
+    onClear();
+  };
 
   return (
     <>
       <div className="panel-head">
         <h2>Live documents</h2>
         <div className="panel-tools">
+          {hasFiles && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleClear} title="Clear all documents from this list">
+              Clear
+            </button>
+          )}
           <label className="toggle" title="Jump to the newest change automatically">
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
             <span className="toggle-track">
@@ -68,7 +128,7 @@ export function DocsPanel({ docs }: { docs: DocChange[] }) {
         </div>
       </div>
 
-      {files.length === 0 ? (
+      {!hasFiles ? (
         <div className="empty">
           <DocsIllustration />
           <p className="empty-title">No changes yet</p>
@@ -76,29 +136,63 @@ export function DocsPanel({ docs }: { docs: DocChange[] }) {
         </div>
       ) : (
         <div className="docs">
-          <div className="file-strip" role="tablist">
+          <div className="file-strip" role="tablist" ref={stripRef}>
             <AnimatePresence initial={false}>
-              {files.map((f) => (
-                <motion.button
-                  key={f.path}
-                  layout
-                  role="tab"
-                  aria-selected={file?.path === f.path}
-                  className={`file-pill ${file?.path === f.path ? "active" : ""}`}
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  onClick={() => {
-                    setFollow(false);
-                    setSelected(f.path);
-                    setStep(null);
-                  }}
-                  title={f.path}
-                >
-                  <span className="file-name">{baseName(f.path)}</span>
-                  {f.changes.length > 1 && <span className="count">{f.changes.length}</span>}
-                  <motion.span key={f.latest.id} className="ping" initial={{ scale: 0.5, opacity: 1 }} animate={{ scale: 2.2, opacity: 0 }} transition={{ duration: 0.9 }} />
-                </motion.button>
-              ))}
+              {files.map((f) => {
+                const name = baseName(f.path);
+                const active = file?.path === f.path;
+                return (
+                  <motion.div
+                    key={f.path}
+                    className={`file-pill ${active ? "active" : ""}`}
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.9 }}
+                    transition={{ duration: 0.15 }}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        handleClose(f.path);
+                      }
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className="file-pill-select"
+                      onClick={() => {
+                        setFollow(false);
+                        setSelected(f.path);
+                        setStep(null);
+                      }}
+                      title={f.path}
+                    >
+                      <span className="file-name">{name}</span>
+                      {f.changes.length > 1 && <span className="count">{f.changes.length}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className="file-pill-close"
+                      aria-label={`Close ${name}`}
+                      title="Close"
+                      onClick={() => handleClose(f.path)}
+                    >
+                      ×
+                    </button>
+                    <motion.span
+                      key={f.latest.id}
+                      className="ping"
+                      initial={{ scale: 0.5, opacity: 1 }}
+                      animate={{ scale: 2.2, opacity: 0 }}
+                      transition={{ duration: 0.9 }}
+                    />
+                  </motion.div>
+                );
+              })}
             </AnimatePresence>
           </div>
 
@@ -143,7 +237,7 @@ export function DocsPanel({ docs }: { docs: DocChange[] }) {
       )}
     </>
   );
-}
+});
 
 function DocsIllustration() {
   return (

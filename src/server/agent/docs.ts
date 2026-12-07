@@ -10,6 +10,13 @@ const execFileAsync = promisify(execFile);
 
 const IGNORED_SEGMENTS = new Set([".git", "node_modules", ".cache", "__pycache__", ".venv", "dist", "build"]);
 const WATCH_DEBOUNCE_MS = 250;
+const DEFAULT_MAX_KNOWN_ENTRIES = 200;
+const DEFAULT_MAX_KNOWN_CHARS = 16 * 1024 * 1024;
+
+export interface DocTrackerOptions {
+  maxKnownEntries?: number;
+  maxKnownChars?: number;
+}
 
 /**
  * Tracks the content of files the agent changes and reports each change once,
@@ -23,20 +30,27 @@ const WATCH_DEBOUNCE_MS = 250;
  */
 export class DocTracker {
   private readonly known = new Map<string, string | null>();
+  private knownChars = 0;
+  private readonly maxKnownEntries: number;
+  private readonly maxKnownChars: number;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private watcher: fs.FSWatcher | null = null;
 
   constructor(
     private readonly onChange: (change: DocChange) => void,
     private readonly isProtected: (file: string) => boolean,
-  ) {}
+    opts?: DocTrackerOptions,
+  ) {
+    this.maxKnownEntries = opts?.maxKnownEntries ?? DEFAULT_MAX_KNOWN_ENTRIES;
+    this.maxKnownChars = opts?.maxKnownChars ?? DEFAULT_MAX_KNOWN_CHARS;
+  }
 
   /** Remember the current content of a file right before a tool changes it. */
   seed(file: string): void {
     const real = this.realTrackable(file);
     if (!real) return;
     const content = readText(real);
-    if (content !== undefined) this.known.set(file, content);
+    if (content !== undefined) this.setKnown(file, content);
   }
 
   /** Read the file now and report a change if it differs from what we knew. */
@@ -45,8 +59,9 @@ export class DocTracker {
     if (!real) return;
     const after = readText(real);
     if (after === undefined) return; // directory, binary or too large
-    const before = this.known.has(file) ? (this.known.get(file) ?? null) : await gitHeadVersion(file);
-    this.known.set(file, after);
+    const knownBefore = this.getKnown(file);
+    const before = knownBefore !== undefined ? knownBefore : await gitHeadVersion(file);
+    this.setKnown(file, after);
     if (before === after) return;
     this.onChange({
       id: crypto.randomUUID(),
@@ -86,6 +101,32 @@ export class DocTracker {
   close(): void {
     this.watcher?.close();
     for (const t of this.timers.values()) clearTimeout(t);
+  }
+
+  private getKnown(file: string): string | null | undefined {
+    if (!this.known.has(file)) return undefined;
+    const val = this.known.get(file)!;
+    // Refresh recency in Map iteration order (LRU).
+    this.known.delete(file);
+    this.known.set(file, val);
+    return val;
+  }
+
+  private setKnown(file: string, content: string | null): void {
+    if (this.known.has(file)) {
+      const prev = this.known.get(file);
+      this.knownChars -= prev?.length ?? 0;
+      this.known.delete(file);
+    }
+    this.known.set(file, content);
+    this.knownChars += content?.length ?? 0;
+    while (this.known.size > this.maxKnownEntries || (this.known.size > 1 && this.knownChars > this.maxKnownChars)) {
+      const oldest = this.known.keys().next().value;
+      if (oldest === undefined) break;
+      const oldVal = this.known.get(oldest);
+      this.knownChars -= oldVal?.length ?? 0;
+      this.known.delete(oldest);
+    }
   }
 
   private trackable(file: string): boolean {

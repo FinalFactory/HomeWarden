@@ -25,6 +25,8 @@ const EnvSchema = z.object({
   HW_MAX_ACTIVE_CHATS: z.coerce.number().int().min(1).max(10).default(3),
   /** An idle chat's agent process is closed after this many minutes; its context resumes on the next message. */
   HW_CHAT_IDLE_MIN: z.coerce.number().positive().max(24 * 60).default(30),
+  /** Auto-close live documents with no changes for this many days (0 disables). */
+  HW_DOC_TTL_DAYS: z.coerce.number().min(0).max(365).default(7),
   HW_APPROVAL_TIMEOUT_MIN: z.coerce.number().positive().max(24 * 60).default(15),
   HW_SESSION_IDLE_HOURS: z.coerce.number().positive().max(24 * 30).default(12),
   HW_SESSION_MAX_DAYS: z.coerce.number().positive().max(90).default(7),
@@ -54,6 +56,7 @@ export interface Config {
   approvalTimeoutMs: number;
   maxActiveChats: number;
   chatIdleMs: number;
+  docTtlMs: number;
   sessionIdleMs: number;
   sessionMaxMs: number;
   trustedProxy: string;
@@ -101,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     approvalTimeoutMs: e.HW_APPROVAL_TIMEOUT_MIN * 60_000,
     maxActiveChats: e.HW_MAX_ACTIVE_CHATS,
     chatIdleMs: e.HW_CHAT_IDLE_MIN * 60_000,
+    docTtlMs: e.HW_DOC_TTL_DAYS * 86_400_000,
     sessionIdleMs: e.HW_SESSION_IDLE_HOURS * 3_600_000,
     sessionMaxMs: e.HW_SESSION_MAX_DAYS * 86_400_000,
     trustedProxy: e.HW_TRUSTED_PROXY,

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import type { ChatItem } from "../../shared/protocol";
 import { api } from "../api";
 import { toolLabel } from "../toolLabel";
 import { useLive } from "../useLive";
@@ -13,6 +14,8 @@ import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { StatusPill } from "./StatusPill";
 
 type Tab = "chat" | "docs" | "checker";
+
+const EMPTY_CHAT: ChatItem[] = [];
 
 const ACTIVE_KEY = "hw.activeChat";
 function readActive(): string | null {
@@ -33,10 +36,14 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   // ----- Chats -----
   // The shown chat; an id the server doesn't know yet is a new chat that starts with its first message.
   const [activeId, setActiveId] = useState<string | null>(readActive);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const clearDraftRef = useRef<((id: string) => void) | null>(null);
   const [seen, setSeen] = useState<Record<string, number> | null>(null);
   const conversations = state?.conversations;
   const byRecent = useMemo(() => [...(conversations ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [conversations]);
+  const byRecentRef = useRef(byRecent);
+  byRecentRef.current = byRecent;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
 
   useEffect(() => {
     if (state && !activeId) setActiveId(byRecent[0]?.id ?? crypto.randomUUID());
@@ -78,16 +85,66 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
     [conversations, activeId, seen],
   );
 
-  const openChat = (id: string) => {
+  const openChat = useCallback((id: string) => {
     setActiveId(id);
     setTab("chat");
-  };
-  const newChat = () => openChat(crypto.randomUUID());
-  const deleteChat = (id: string) => {
-    send({ type: "conversation.delete", id });
-    setDrafts(({ [id]: _gone, ...rest }) => rest);
-    if (id === activeId) setActiveId(byRecent.find((c) => c.id !== id)?.id ?? crypto.randomUUID());
-  };
+  }, []);
+  const newChat = useCallback(() => openChat(crypto.randomUUID()), [openChat]);
+  const renameChat = useCallback(
+    (id: string, title: string) => {
+      send({ type: "conversation.rename", id, title });
+    },
+    [send],
+  );
+  const deleteChat = useCallback(
+    (id: string) => {
+      send({ type: "conversation.delete", id });
+      clearDraftRef.current?.(id);
+      if (id === activeIdRef.current) setActiveId(byRecentRef.current.find((c) => c.id !== id)?.id ?? crypto.randomUUID());
+    },
+    [send],
+  );
+  const closeDoc = useCallback(
+    (path: string) => {
+      send({ type: "doc.close", path });
+    },
+    [send],
+  );
+  const clearDocs = useCallback(() => {
+    send({ type: "docs.clear" });
+  }, [send]);
+
+  const prevTitlesRef = useRef<Record<string, string>>({});
+  const chatTitles = useMemo(() => {
+    const next =
+      conversations && conversations.length > 1
+        ? Object.fromEntries(conversations.map((c) => [c.id, c.title]))
+        : {};
+    const prev = prevTitlesRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(next);
+    if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+      return prev;
+    }
+    prevTitlesRef.current = next;
+    return next;
+  }, [conversations]);
+
+  const switcher = useMemo(
+    () =>
+      conversations && activeId ? (
+        <ChatSwitcher
+          conversations={conversations}
+          activeId={activeId}
+          unread={unread}
+          onSelect={openChat}
+          onNew={newChat}
+          onRename={renameChat}
+          onDelete={deleteChat}
+        />
+      ) : null,
+    [conversations, activeId, unread, openChat, newChat, renameChat, deleteChat],
+  );
 
   const waiting = useMemo(() => state?.checks.filter((c) => c.status === "waiting") ?? [], [state?.checks]);
   const docCount = state?.docs.length ?? 0;
@@ -100,7 +157,8 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
       seenDocs.current = docCount;
       setUnseenDocs(0);
     } else {
-      setUnseenDocs(Math.max(0, docCount - seenDocs.current));
+      seenDocs.current = Math.min(seenDocs.current, docCount);
+      setUnseenDocs(docCount - seenDocs.current);
     }
   }, [docCount, tab]);
 
@@ -141,7 +199,6 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const active = state.conversations.find((c) => c.id === activeId);
   const status = active?.status ?? "idle";
   const totalCost = state.conversations.reduce((sum, c) => sum + c.usage.costUsd, 0);
-  const chatTitles = state.conversations.length > 1 ? Object.fromEntries(state.conversations.map((c) => [c.id, c.title])) : {};
 
   return (
     <div className="dash" data-tab={tab}>
@@ -185,28 +242,17 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
         <section className="panel panel-chat" aria-label="Chat">
           <ChatPanel
             conversationId={activeId}
-            chat={state.chats[activeId] ?? (active ? undefined : [])}
+            chat={state.chats[activeId] ?? (active ? undefined : EMPTY_CHAT)}
             status={status}
             send={send}
             connected={connection === "open"}
-            draft={drafts[activeId] ?? ""}
-            setDraft={(text) => setDrafts((d) => ({ ...d, [activeId]: text }))}
             onNew={newChat}
-            switcher={
-              <ChatSwitcher
-                conversations={state.conversations}
-                activeId={activeId}
-                unread={unread}
-                onSelect={openChat}
-                onNew={newChat}
-                onRename={(id, title) => send({ type: "conversation.rename", id, title })}
-                onDelete={deleteChat}
-              />
-            }
+            clearDraftRef={clearDraftRef}
+            switcher={switcher}
           />
         </section>
         <section className="panel panel-docs" aria-label="Live documents">
-          <DocsPanel docs={state.docs} />
+          <DocsPanel docs={state.docs} onClose={closeDoc} onClear={clearDocs} />
         </section>
         <section className="panel panel-checker" aria-label="Checker">
           <CheckerPanel checks={state.checks} send={send} chatTitles={chatTitles} onOpenChat={openChat} />

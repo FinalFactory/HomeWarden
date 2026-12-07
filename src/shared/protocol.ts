@@ -239,6 +239,8 @@ export type ServerEvent =
   | { type: "chat.delta"; conversationId: string; id: string; text: string }
   | { type: "chat.update"; conversationId: string; item: ChatItem }
   | { type: "doc.change"; change: DocChange }
+  | { type: "doc.remove"; paths: string[] }
+  | { type: "docs.clear" }
   | { type: "check.upsert"; entry: CheckEntry }
   | { type: "settings"; settings: AgentSettings };
 
@@ -255,7 +257,9 @@ export type ClientEvent =
   /** A secret for the agent to place but never read. `requestId` answers the agent's request card. */
   | { type: "secret.provide"; conversationId: string; name: string; value: string; requestId?: string }
   /** Skip a request card, or forget a held secret now. */
-  | { type: "secret.skip" | "secret.forget"; conversationId: string; id: string };
+  | { type: "secret.skip" | "secret.forget"; conversationId: string; id: string }
+  | { type: "doc.close"; path: string }
+  | { type: "docs.clear" };
 
 /** Limits shared by both sides so validation matches the UI. */
 export const LIMITS = {
@@ -272,4 +276,9 @@ export const LIMITS = {
   secretReasonChars: 300,
   /** One host note; the agent reads it whole, so keep it to a page or two. */
   hostNoteChars: 8_000,
+  maxChat: 500,
+  maxChecks: 300,
+  maxDocs: 100,
+  maxConversations: 100,
+  pathChars: 1_024,
 } as const;

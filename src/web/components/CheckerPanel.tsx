@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { CheckEntry, CheckStage, ClientEvent } from "../../shared/protocol";
 import { toolLabel } from "../toolLabel";
@@ -11,7 +11,7 @@ interface ChatLink {
   onOpenChat: (id: string) => void;
 }
 
-export function CheckerPanel({ checks, send, chatTitles, onOpenChat }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean } & ChatLink) {
+export const CheckerPanel = memo(function CheckerPanel({ checks, send, chatTitles, onOpenChat }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean } & ChatLink) {
   const [filter, setFilter] = useState<Filter>("all");
   const ordered = useMemo(() => {
     const list = [...checks].reverse();
@@ -59,13 +59,19 @@ export function CheckerPanel({ checks, send, chatTitles, onOpenChat }: { checks:
         )}
         <AnimatePresence initial={false}>
           {ordered.map((c) => (
-            <CheckCard key={c.id} entry={c} send={send} chatTitles={chatTitles} onOpenChat={onOpenChat} />
+            <CheckCard
+              key={c.id}
+              entry={c}
+              send={send}
+              chatTitle={c.conversationId ? chatTitles[c.conversationId] : undefined}
+              onOpenChat={onOpenChat}
+            />
           ))}
         </AnimatePresence>
       </div>
     </>
   );
-}
+});
 
 function Stat({ label, value, tone }: { label: string; value: number; tone: string }) {
   return (
@@ -81,8 +87,17 @@ function Stat({ label, value, tone }: { label: string; value: number; tone: stri
 const STAGES: CheckStage[] = ["policy", "checker", "human"];
 const STAGE_LABEL: Record<CheckStage, string> = { policy: "Rules", checker: "Checker", human: "You" };
 
-function CheckCard({ entry, send, chatTitles, onOpenChat }: { entry: CheckEntry; send: (ev: ClientEvent) => boolean } & ChatLink) {
-  const chatTitle = entry.conversationId ? chatTitles[entry.conversationId] : undefined;
+const CheckCard = memo(function CheckCard({
+  entry,
+  send,
+  chatTitle,
+  onOpenChat,
+}: {
+  entry: CheckEntry;
+  send: (ev: ClientEvent) => boolean;
+  chatTitle?: string;
+  onOpenChat: (id: string) => void;
+}) {
   const [expanded, setExpanded] = useState(entry.status === "waiting");
   const reached = STAGES.indexOf(entry.stage);
 
@@ -92,7 +107,6 @@ function CheckCard({ entry, send, chatTitles, onOpenChat }: { entry: CheckEntry;
 
   return (
     <motion.article
-      layout
       className={`check check-${entry.status}`}
       initial={{ opacity: 0, y: -12, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -151,7 +165,7 @@ function CheckCard({ entry, send, chatTitles, onOpenChat }: { entry: CheckEntry;
       )}
     </motion.article>
   );
-}
+});
 
 /** Approval needs a deliberate press-and-hold, so a stray tap or keystroke can't approve. */
 function HoldToApprove({ onConfirm }: { onConfirm: () => void }) {

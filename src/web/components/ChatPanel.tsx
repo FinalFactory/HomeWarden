@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { AgentStatus, ChatItem, ClientEvent } from "../../shared/protocol";
 import { LIMITS } from "../../shared/protocol";
@@ -15,40 +15,36 @@ interface Props {
   status: AgentStatus;
   send: (ev: ClientEvent) => boolean;
   connected: boolean;
-  draft: string;
-  setDraft: (text: string) => void;
   onNew: () => void;
+  /** Called by Dashboard when a conversation is deleted so its saved draft is evicted. */
+  clearDraftRef?: RefObject<((id: string) => void) | null>;
   /** The chat switcher, rendered in the panel header. */
   switcher: ReactNode;
 }
 
-export function ChatPanel({ conversationId, chat, status, send, connected, draft, setDraft, onNew, switcher }: Props) {
+export const ChatPanel = memo(function ChatPanel({ conversationId, chat, status, send, connected, onNew, clearDraftRef, switcher }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
-  const [secretOpen, setSecretOpen] = useState(false);
+  const prefillRef = useRef<((text: string) => void) | null>(null);
   const busy = status !== "idle" && status !== "error";
+  const thinking = status === "thinking";
 
   // Follow new messages unless the user scrolled up to read.
   useEffect(() => {
     const el = listRef.current;
-    if (el && stick.current) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [chat]);
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [chat, thinking]);
 
   // A freshly opened chat starts at the bottom, ready to type.
   useEffect(() => {
     stick.current = true;
-    setSecretOpen(false);
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-    if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
   }, [conversationId]);
 
-  function submit() {
-    const text = draft.trim();
-    if (!text || text.length > LIMITS.chatMessageChars) return;
-    if (send({ type: "chat.send", conversationId, text })) setDraft("");
-  }
+  const handlePickSuggestion = useCallback((text: string) => {
+    prefillRef.current?.(text);
+  }, []);
 
   return (
     <>
@@ -77,14 +73,14 @@ export function ChatPanel({ conversationId, chat, status, send, connected, draft
         {chat === undefined ? (
           <div className="spinner" aria-label="Loading chat" />
         ) : (
-          chat.length === 0 && <EmptyChat onPick={setDraft} />
+          chat.length === 0 && <EmptyChat onPick={handlePickSuggestion} />
         )}
         <AnimatePresence initial={false}>
           {chat?.map((m) => (
             <Message key={m.id} item={m} conversationId={conversationId} send={send} />
           ))}
         </AnimatePresence>
-        {status === "thinking" && (
+        {thinking && (
           <motion.div className="typing" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
             <span />
             <span />
@@ -93,6 +89,79 @@ export function ChatPanel({ conversationId, chat, status, send, connected, draft
         )}
       </div>
 
+      <Composer
+        conversationId={conversationId}
+        waitingAnswer={status === "waiting-answer"}
+        connected={connected}
+        send={send}
+        prefillRef={prefillRef}
+        clearDraftRef={clearDraftRef}
+      />
+    </>
+  );
+});
+
+interface ComposerProps {
+  conversationId: string;
+  waitingAnswer: boolean;
+  connected: boolean;
+  send: (ev: ClientEvent) => boolean;
+  prefillRef: RefObject<((text: string) => void) | null>;
+  clearDraftRef?: RefObject<((id: string) => void) | null>;
+}
+
+/** Isolated input and secret drawer so typing never re-renders the message list or dashboard. */
+const Composer = memo(function Composer({ conversationId, waitingAnswer, connected, send, prefillRef, clearDraftRef }: ComposerProps) {
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  const activeIdRef = useRef(conversationId);
+  activeIdRef.current = conversationId;
+
+  const [draft, setDraft] = useState(() => draftsRef.current.get(conversationId) ?? "");
+  const [secretOpen, setSecretOpen] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const updateDraft = useCallback((text: string) => {
+    const id = activeIdRef.current;
+    if (text) draftsRef.current.set(id, text);
+    else draftsRef.current.delete(id);
+    setDraft(text);
+  }, []);
+
+  useEffect(() => {
+    setDraft(draftsRef.current.get(conversationId) ?? "");
+    setSecretOpen(false);
+    if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
+  }, [conversationId]);
+
+  useEffect(() => {
+    prefillRef.current = (text: string) => {
+      updateDraft(text);
+      inputRef.current?.focus();
+    };
+    return () => {
+      prefillRef.current = null;
+    };
+  }, [prefillRef, updateDraft]);
+
+  useEffect(() => {
+    if (!clearDraftRef) return;
+    clearDraftRef.current = (id: string) => {
+      draftsRef.current.delete(id);
+      if (activeIdRef.current === id) setDraft("");
+    };
+    return () => {
+      clearDraftRef.current = null;
+    };
+  }, [clearDraftRef]);
+
+  function submit() {
+    const text = draft.trim();
+    if (!text || text.length > LIMITS.chatMessageChars) return;
+    if (send({ type: "chat.send", conversationId, text })) updateDraft("");
+  }
+
+  return (
+    <>
       <AnimatePresence initial={false}>
         {secretOpen && (
           <motion.div
@@ -142,14 +211,14 @@ export function ChatPanel({ conversationId, chat, status, send, connected, draft
         <textarea
           ref={inputRef}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => updateDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
           }}
-          placeholder={!connected ? "Reconnecting..." : status === "waiting-answer" ? "Answer above, or type your answer here..." : "Tell HomeWarden what to do..."}
+          placeholder={!connected ? "Reconnecting..." : waitingAnswer ? "Answer above, or type your answer here..." : "Tell HomeWarden what to do..."}
           rows={1}
           maxLength={LIMITS.chatMessageChars}
           disabled={!connected}
@@ -160,16 +229,15 @@ export function ChatPanel({ conversationId, chat, status, send, connected, draft
       </form>
     </>
   );
-}
+});
 
-function Message({ item, conversationId, send }: { item: ChatItem; conversationId: string; send: (ev: ClientEvent) => boolean }) {
+const Message = memo(function Message({ item, conversationId, send }: { item: ChatItem; conversationId: string; send: (ev: ClientEvent) => boolean }) {
   if (item.role === "question" && item.ask) return <QuestionCard item={item} conversationId={conversationId} send={send} />;
   if (item.role === "secret" && item.secret) return <SecretCard item={item} conversationId={conversationId} send={send} />;
   if (item.role === "tool" && item.tool) return <ToolRow tool={item.tool} />;
   return (
     <motion.div
       className={`msg msg-${item.role}`}
-      layout="position"
       initial={{ opacity: 0, y: 10, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: "spring", stiffness: 380, damping: 30 }}
@@ -178,14 +246,14 @@ function Message({ item, conversationId, send }: { item: ChatItem; conversationI
       {item.streaming && <span className="cursor" />}
     </motion.div>
   );
-}
+});
 
 /** One tool call. Click to see its full input; rows saved before details existed stay one line. */
-function ToolRow({ tool }: { tool: NonNullable<ChatItem["tool"]> }) {
+const ToolRow = memo(function ToolRow({ tool }: { tool: NonNullable<ChatItem["tool"]> }) {
   const [open, setOpen] = useState(false);
   const detail = tool.detail;
   return (
-    <motion.div className={`msg-tool ${open ? "open" : ""}`} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+    <motion.div className={`msg-tool ${open ? "open" : ""}`} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
       <button
         type="button"
         className="tool-head"
@@ -207,7 +275,7 @@ function ToolRow({ tool }: { tool: NonNullable<ChatItem["tool"]> }) {
       </AnimatePresence>
     </motion.div>
   );
-}
+});
 
 function Chevron({ open }: { open: boolean }) {
   return (

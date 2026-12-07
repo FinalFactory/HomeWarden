@@ -56,7 +56,6 @@ export function QuestionCard({ item, conversationId, send }: Props) {
   return (
     <motion.div
       className={`msg-question ${open ? "open" : ""}`}
-      layout="position"
       initial={{ opacity: 0, y: 10, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: "spring", stiffness: 380, damping: 30 }}

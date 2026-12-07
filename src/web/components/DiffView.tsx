@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { buildRows, foldRows, type Row } from "./diffRows";
 
 const ANIMATE_MAX_ROWS = 600;
 
-export function DiffView({ before, after }: { before: string | null; after: string | null }) {
+export const DiffView = memo(function DiffView({ before, after }: { before: string | null; after: string | null }) {
   const rows = useMemo(() => buildRows(before ?? "", after ?? ""), [before, after]);
   const items = useMemo(() => foldRows(rows), [rows]);
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -23,22 +23,16 @@ export function DiffView({ before, after }: { before: string | null; after: stri
   const renderRow = (row: Row, key: string) => {
     const isFirst = !markedFirst && row.type !== "ctx";
     if (isFirst) markedFirst = true;
-    const delay = animate && row.type !== "ctx" ? Math.min(row.group * 0.12, 1.2) : 0;
-    return (
-      <motion.div
-        key={key}
-        ref={isFirst ? firstChange : undefined}
-        className={`diff-row diff-${row.type}`}
-        initial={animate && row.type !== "ctx" ? { opacity: 0, x: row.type === "add" ? -10 : 0 } : false}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ delay, duration: 0.28, ease: "easeOut" }}
-      >
+    const shouldAnimate = animate && row.type !== "ctx";
+    const delay = shouldAnimate ? Math.min(row.group * 0.12, 1.2) : 0;
+    const cells = (
+      <>
         <span className="ln">{row.oldNo ?? ""}</span>
         <span className="ln">{row.newNo ?? ""}</span>
         <span className="sign">{row.type === "add" ? "+" : row.type === "del" ? "−" : ""}</span>
         <span className="code">
           {row.text || " "}
-          {animate && row.type !== "ctx" && (
+          {shouldAnimate && (
             <motion.i
               className="flash"
               initial={{ opacity: 0.9 }}
@@ -47,6 +41,25 @@ export function DiffView({ before, after }: { before: string | null; after: stri
             />
           )}
         </span>
+      </>
+    );
+    if (!shouldAnimate) {
+      return (
+        <div key={key} ref={isFirst ? firstChange : undefined} className={`diff-row diff-${row.type}`}>
+          {cells}
+        </div>
+      );
+    }
+    return (
+      <motion.div
+        key={key}
+        ref={isFirst ? firstChange : undefined}
+        className={`diff-row diff-${row.type}`}
+        initial={{ opacity: 0, x: row.type === "add" ? -10 : 0 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ delay, duration: 0.28, ease: "easeOut" }}
+      >
+        {cells}
       </motion.div>
     );
   };
@@ -66,7 +79,7 @@ export function DiffView({ before, after }: { before: string | null; after: stri
           ) : open.has(item.id) ? (
             item.rows.map((row) => renderRow(row, `f-${row.oldNo}-${row.newNo}`))
           ) : (
-            <button key={`fold-${item.id}`} className="diff-fold" onClick={() => setOpen(new Set(open).add(item.id))}>
+            <button key={`fold-${item.id}`} className="diff-fold" onClick={() => setOpen((prev) => new Set(prev).add(item.id))}>
               ⋯ {item.rows.length} unchanged lines
             </button>
           ),
@@ -74,4 +87,4 @@ export function DiffView({ before, after }: { before: string | null; after: stri
       </div>
     </div>
   );
-}
+});

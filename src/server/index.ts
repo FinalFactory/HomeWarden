@@ -47,7 +47,7 @@ const catalog = new ModelCatalog(anthropic);
 const hosts = new Hosts(config.dataDir);
 await hosts.init();
 
-const hub = new Hub(config.dataDir, settings.get());
+const hub = new Hub(config.dataDir, settings.get(), { docTtlMs: config.docTtlMs });
 const checker = new Checker(anthropic, settings);
 // Secret values live only in this process's memory; see agent/secrets.ts.
 const secrets = new SecretVault(hub, audit, {
@@ -154,6 +154,8 @@ const ClientEventSchema = z.discriminatedUnion("type", [
     requestId: z.string().uuid().optional(),
   }),
   z.object({ type: z.enum(["secret.skip", "secret.forget"]), conversationId: ConversationId, id: z.string().uuid() }),
+  z.object({ type: z.literal("doc.close"), path: z.string().min(1).max(LIMITS.pathChars) }),
+  z.object({ type: z.literal("docs.clear") }),
 ]);
 
 app.register(async (scope) => {
@@ -232,6 +234,12 @@ app.register(async (scope) => {
           case "secret.forget":
             if (secrets.forget(ev.conversationId, ev.id)) audit.append({ event: "secret.forget", conversation: ev.conversationId, by: device });
             break;
+          case "doc.close":
+            hub.closeDoc(ev.path);
+            break;
+          case "docs.clear":
+            hub.clearDocs();
+            break;
         }
       });
 
@@ -265,6 +273,7 @@ if (passkeys.list().length === 0) {
 const shutdown = async () => {
   worker.stop();
   docs.close();
+  hub.stop();
   hub.flush();
   await app.close();
   process.exit(0);
