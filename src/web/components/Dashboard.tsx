@@ -171,7 +171,7 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
       if (notified.current.has(w.id)) continue;
       notified.current.add(w.id);
       if (document.visibilityState !== "visible") {
-        new Notification("HomeWarden needs your approval", { body: `${toolLabel(w.tool)}: ${w.summary}`, tag: w.id });
+        new Notification("HomeWarden needs your approval", { body: w.title ? `${w.title} — ${w.reason}` : `${toolLabel(w.tool)}: ${w.summary}`, tag: w.id });
       }
     }
   }, [waiting, notify]);

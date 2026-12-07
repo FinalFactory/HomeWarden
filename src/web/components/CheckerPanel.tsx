@@ -144,7 +144,14 @@ const CheckCard = memo(function CheckCard({
           <ChatBubbleIcon /> {chatTitle}
         </button>
       )}
-      <p className="check-reason">{entry.reason}</p>
+      {entry.title ? (
+        <div className="check-explain">
+          <p className="check-headline">{entry.title}</p>
+          <p className="check-reason">{entry.reason}</p>
+        </div>
+      ) : (
+        <p className="check-reason">{entry.reason}</p>
+      )}
 
       <AnimatePresence initial={false}>
         {expanded && (

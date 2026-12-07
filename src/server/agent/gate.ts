@@ -114,24 +114,36 @@ export class Gate {
       return this.finish(entry, "denied", policy.reason, "high");
     }
 
-    if (policy.verdict === "ask") {
-      return this.askHuman({ ...entry, risk: "high" }, policy.reason, signal);
-    }
+    const mustAsk = policy.verdict === "ask";
+    const ruleTitle = mustAsk ? policy.reason.replace(/\.+$/, "") : undefined;
 
-    // policy.verdict === "review"
-    this.hub.upsertCheck({ ...entry, stage: "checker", reason: "Checker is reviewing..." });
+    // Always run the independent checker, even for policy "ask" rules: it can never downgrade a
+    // rule's "ask" to "allow", but it can block outright attacks and write a specific title and
+    // explanation of what the action actually does (read-only vs temporary vs permanent).
+    this.hub.upsertCheck({
+      ...entry,
+      stage: "checker",
+      risk: mustAsk ? "high" : undefined,
+      title: ruleTitle,
+      reason: "Checker is reviewing...",
+    });
     // Only this chat's owner messages: approval given in one chat must not cover another.
     const verdict = await this.checker.review(this.hub.ownerMessages(conversationId), toolName, input);
-    if (signal.aborted) return this.finish({ ...entry, stage: "checker" }, "denied", "Turn was interrupted.");
-    const checked: CheckEntry = { ...entry, stage: "checker", risk: verdict.risk };
-    switch (verdict.decision) {
-      case "allow":
-        return this.finish(checked, "allowed", verdict.reason, verdict.risk);
-      case "deny":
-        return this.finish(checked, "denied", verdict.reason, verdict.risk);
-      case "ask":
-        return this.askHuman(checked, verdict.reason, signal);
+    if (signal.aborted) return this.finish({ ...entry, stage: "checker", title: ruleTitle }, "denied", "Turn was interrupted.");
+    const title = verdict.title?.trim() || ruleTitle;
+    const risk = mustAsk && !verdict.title?.trim() ? "high" : verdict.risk;
+    const checked: CheckEntry = { ...entry, stage: "checker", risk, title };
+    if (verdict.decision === "deny") {
+      return this.finish(checked, "denied", verdict.reason, mustAsk ? "high" : verdict.risk);
     }
+    if (mustAsk) {
+      const reason = verdict.decision === "allow" ? `${verdict.reason} Rule requires your approval: ${policy.reason}` : verdict.reason;
+      return this.askHuman(checked, reason, signal);
+    }
+    if (verdict.decision === "allow") {
+      return this.finish(checked, "allowed", verdict.reason, verdict.risk);
+    }
+    return this.askHuman(checked, verdict.reason, signal);
   }
 
   /** Called when the owner taps approve or deny on the dashboard. */
@@ -302,7 +314,17 @@ export class Gate {
   ): PermissionResult {
     const final: CheckEntry = { ...entry, status, reason, risk, decidedAt: Date.now(), expiresAt: undefined };
     this.hub.upsertCheck(final);
-    this.audit.append({ event: "tool.decision", conversation: entry.conversationId, tool: entry.tool, summary: entry.summary, stage: entry.stage, status, risk, reason });
+    this.audit.append({
+      event: "tool.decision",
+      conversation: entry.conversationId,
+      tool: entry.tool,
+      summary: entry.summary,
+      stage: entry.stage,
+      status,
+      risk,
+      ...(entry.title ? { title: entry.title } : {}),
+      reason,
+    });
     if (status === "allowed") return { behavior: "allow" };
     return {
       behavior: "deny",

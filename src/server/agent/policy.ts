@@ -85,7 +85,7 @@ const BASH_DENY: Array<[RegExp, string]> = [
 const BASH_ASK: Array<[RegExp, string]> = [
   [/\brm\s+(-[a-z]*r|--recursive)/i, "Recursive delete."],
   [/\b(reboot|shutdown|poweroff|halt)\b/i, "Restarts or stops a machine."],
-  [/\b(iptables|ip6tables|nft|ufw|firewall-cmd)\b/i, "Changes the firewall."],
+  [/\b(iptables|ip6tables|nft|ufw|firewall-cmd)\b/i, "Touches the firewall."],
   [/\b(pct|qm)\s+(destroy|stop|shutdown|rollback|restore)\b/i, "Destroys, stops or rolls back a Proxmox guest."],
   [/\b(zfs|zpool)\s+(destroy|rollback|export|labelclear)\b/i, "Destructive ZFS operation."],
   [/\b(parted|fdisk|sfdisk|wipefs|sgdisk)\b/i, "Changes disk partitions."],

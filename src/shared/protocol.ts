@@ -115,6 +115,8 @@ export interface CheckEntry {
   stage: CheckStage;
   status: CheckStatus;
   risk?: Risk;
+  /** Short headline of what the action does, shown above `reason` on the card. */
+  title?: string;
   reason: string;
   time: number;
   decidedAt?: number;
