@@ -157,7 +157,7 @@ const CheckCard = memo(function CheckCard({
       {entry.status === "waiting" && (
         <div className="approve-row">
           {entry.expiresAt && <Countdown until={entry.expiresAt} />}
-          <button className="btn btn-ghost" autoFocus onClick={() => send({ type: "approval", id: entry.id, decision: "deny" })}>
+          <button type="button" className="btn btn-ghost" onClick={() => send({ type: "approval", id: entry.id, decision: "deny" })}>
             Deny
           </button>
           <HoldToApprove onConfirm={() => send({ type: "approval", id: entry.id, decision: "allow" })} />

@@ -167,7 +167,7 @@ export function SecretForm({
       {multiline ? (
         <textarea {...fieldProps} className="s-value mono masked" rows={4} onChange={(e) => setValue(e.target.value)} />
       ) : (
-        <input {...fieldProps} className="s-value mono" type="password" autoFocus={fixedName !== undefined} onChange={(e) => setValue(e.target.value)} />
+        <input {...fieldProps} className="s-value mono" type="password" onChange={(e) => setValue(e.target.value)} />
       )}
       <div className="s-actions">
         <label className="s-toggle muted small">
