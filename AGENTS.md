@@ -25,3 +25,12 @@ Self-hosted dashboard that runs a Claude Agent SDK worker as a homelab admin, ga
 - Protocol changes go in `src/shared/protocol.ts` and are validated with zod at the WS boundary.
 - New policy rules need a test in `test/policy.test.ts`.
 - Persisted files go through `JsonFile` (atomic write, mode 0600) in `HW_DATA_DIR`.
+
+## Agent model tiers
+
+The user's standing rule for every lead and worker spawned while working on this repo (Claude `Agent`, T3 `delegate_task`, Codex agents, workflows). This is about the coding agents, not the HomeWarden runtime worker/checker models.
+
+- **Workers** (bounded tasks: edits, searches, tests): **Opus 5.5 (`claude-opus-5-5`) at `medium` effort**. Raise a worker to `high` only when it ran into problems at `medium`, and say so.
+- **Leads** (plan and coordinate workers for one area): may use **Opus 5.5 (`claude-opus-5-5`) at `high` effort**.
+- **Orchestrators** (the top-level thread that splits the work): usually **Neon (`gemini-4-neon`)**, **Opus (`claude-opus-5-5`)** or **Fable (`claude-fable-5-2`)**.
+- Pass the model and effort explicitly when spawning. If a tool can't set them, say so instead of silently using another tier.
