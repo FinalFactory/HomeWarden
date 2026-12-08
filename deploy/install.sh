@@ -58,11 +58,12 @@ npm ci --no-audit --no-fund
 npm run build
 npm prune --omit=dev --no-audit --no-fund
 
+FRESH_INSTALL=0
 if [[ ! -f "$ENV_FILE" ]]; then
+  FRESH_INSTALL=1
   install -m 0600 -o root -g root "$APP_DIR/.env.example" "$ENV_FILE"
   sed -i "s|^HW_APP_DIR=.*|HW_APP_DIR=$APP_DIR|" "$ENV_FILE"
-  echo "!! Created $ENV_FILE - edit ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN and HW_PUBLIC_ORIGIN, then:"
-  echo "   systemctl restart homewarden"
+  echo "!! Created $ENV_FILE - configure it and run: systemctl restart homewarden"
 fi
 
 # Older installs made it group-readable for the service user; fix that on every run.
@@ -89,15 +90,32 @@ systemctl enable --now homewarden-update.path >/dev/null
 systemctl enable homewarden >/dev/null
 systemctl restart homewarden
 
-cat <<EOF
+if [[ "$FRESH_INSTALL" -eq 1 ]]; then
+  cat <<EOF
 
-Done. Next steps:
-  1. Edit $ENV_FILE (Anthropic gateway URL + token, HW_PUBLIC_ORIGIN, HW_HOST/HW_TRUSTED_PROXY).
-  2. Put HTTPS in front: an internal reverse proxy (see deploy/traefik.example.yml),
-     or on Tailscale SaaS: tailscale serve --bg --https=443 http://127.0.0.1:8787
-  3. systemctl restart homewarden
-  4. Get the first enrollment code: journalctl -u homewarden -n 30   (or: homewarden-cli enroll)
-  5. Open HW_PUBLIC_ORIGIN on your phone, choose "Add this device", enter the code.
-Add machines the agent may reach in the dashboard: Settings -> Hosts (copy-paste setup).
-Optional sudo for the agent: see deploy/sudoers.example (read the README security notes first).
+HomeWarden installed.
+
+Next steps:
+  1. Configure $ENV_FILE (ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, HW_PUBLIC_ORIGIN, proxy settings).
+  2. Put HTTPS in front of it: a reverse proxy such as Traefik or Caddy (see deploy/traefik.example.yml),
+     or: tailscale serve --bg --https=443 http://127.0.0.1:8787
+  3. Restart the service: systemctl restart homewarden
+  4. Get the initial enrollment code: journalctl -u homewarden -n 30  (or: homewarden-cli enroll)
+  5. Open HW_PUBLIC_ORIGIN in a browser with passkey support, choose "Add this device", and register a passkey.
+
+Optional:
+  - Add SSH hosts in the dashboard: Settings -> Hosts
+  - Future updates in the dashboard: Settings -> Update (homewarden-update.path enabled)
+  - Optional sudo for the agent: deploy/sudoers.example (read the README security notes first)
 EOF
+else
+  cat <<EOF
+
+HomeWarden updated and restarted.
+
+  Service: systemctl status homewarden
+  Logs:    journalctl -u homewarden -f
+  CLI:     homewarden-cli enroll | revoke-sessions | list
+  Updates: Settings -> Update (homewarden-update.path enabled)
+EOF
+fi

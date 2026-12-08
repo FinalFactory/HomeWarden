@@ -141,7 +141,7 @@ Put HTTPS in front of it with one of these:
 
 Then:
 
-1. Open `HW_PUBLIC_ORIGIN` on your phone.
+1. Open `HW_PUBLIC_ORIGIN` in a browser with passkey support (desktop or mobile).
 2. Choose **Add this device** and enter the code.
 3. Create the passkey.
 
