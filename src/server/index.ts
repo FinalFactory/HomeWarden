@@ -27,6 +27,7 @@ import { createAnthropicClient } from "./anthropic.js";
 import { HostNotes } from "./hostNotes.js";
 import { Hosts } from "./hosts.js";
 import { ModelCatalog, SettingsStore } from "./settings.js";
+import { Updater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig();
@@ -71,6 +72,7 @@ const addDoc = (change: DocChange) => hub.addDoc(secrets.redactDoc(change));
 // Sealed files never show up in Live documents: after the value expires nothing could hide it.
 const docs = new DocTracker(addDoc, (file) => isProtected(file) || secrets.isSealed(file));
 const notes = new HostNotes(config.dataDir, hosts, addDoc);
+const updater = new Updater(config.appDir, config.dataDir, anthropic, settings);
 const worker = new Worker(config, hub, gate, docs, audit, settings, hosts, secrets, notes);
 settings.onChange((s) => {
   hub.setSettings(s);
@@ -130,7 +132,7 @@ app.addHook("onRequest", async (req, reply) => {
 });
 
 registerAuthRoutes(app, { config, passkeys, sessions, enroll, audit });
-registerAdminRoutes(app, { sessions, settings, catalog, hosts, audit, secrets, notes });
+registerAdminRoutes(app, { sessions, settings, catalog, hosts, audit, secrets, notes, updater });
 
 const ConversationId = z.string().uuid();
 const ClientEventSchema = z.discriminatedUnion("type", [

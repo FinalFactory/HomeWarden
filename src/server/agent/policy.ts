@@ -80,6 +80,7 @@ const BASH_DENY: Array<[RegExp, string]> = [
   [/\bset\s*($|[|;&>])/i, "Dumping shell variables can leak credentials."],
   [/\$\{?(ANTHROPIC_|CLAUDE_CODE_OAUTH)/i, "Reading Anthropic credentials."],
   [/\bexport\s+-p\b/i, "Dumping exported variables can leak credentials."],
+  [/\bhomewarden-update\b/i, "Triggering HomeWarden self-updates is reserved for the owner in Settings."],
 ];
 
 const BASH_ASK: Array<[RegExp, string]> = [

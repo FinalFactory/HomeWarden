@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   HOST_KINDS,
@@ -12,12 +12,14 @@ import {
   type HostNote,
   type HostSetup,
   type SealedFile,
+  type UpdateApplyPhase,
+  type UpdateInfo,
 } from "../../shared/protocol";
 import { api, ApiError, type HostInput, type HostsInfo, type SettingsInfo, type TestResult } from "../api";
 import { timeAgo } from "./ChatSwitcher";
 import { RichText } from "./RichText";
 
-export type SettingsTab = "models" | "hosts" | "secrets";
+export type SettingsTab = "models" | "hosts" | "secrets" | "update";
 
 export function SettingsDialog(props: { initialTab: SettingsTab; settings: AgentSettings; onClose: () => void }) {
   const { onClose } = props;
@@ -58,8 +60,19 @@ export function SettingsDialog(props: { initialTab: SettingsTab; settings: Agent
           <button role="tab" aria-selected={tab === "secrets"} className={tab === "secrets" ? "on" : ""} onClick={() => setTab("secrets")}>
             Secrets
           </button>
+          <button role="tab" aria-selected={tab === "update"} className={tab === "update" ? "on" : ""} onClick={() => setTab("update")}>
+            Update
+          </button>
         </div>
-        {tab === "models" ? <ModelsTab settings={props.settings} /> : tab === "hosts" ? <HostsTab /> : <SecretsTab />}
+        {tab === "models" ? (
+          <ModelsTab settings={props.settings} />
+        ) : tab === "hosts" ? (
+          <HostsTab />
+        ) : tab === "secrets" ? (
+          <SecretsTab />
+        ) : (
+          <UpdateTab />
+        )}
       </motion.div>
     </motion.div>
   );
@@ -782,5 +795,390 @@ function CodeBox({ code }: { code: string }) {
         {copied ? "Copied" : "Copy"}
       </button>
     </div>
+  );
+}
+
+/* ---------- Update ---------- */
+
+const ACTIVE_UPDATE_PHASES = new Set<UpdateApplyPhase>(["queued", "fetching", "installing", "building", "restarting"]);
+
+const PHASE_LABEL: Record<UpdateApplyPhase, string> = {
+  idle: "Idle",
+  queued: "Queued",
+  fetching: "Fetching",
+  installing: "Installing",
+  building: "Building",
+  restarting: "Restarting",
+  done: "Updated",
+  failed: "Failed",
+};
+
+function UpdateTab() {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [ackRisk, setAckRisk] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const startedFromSha = useRef<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await api.get<UpdateInfo>("/api/update");
+      setInfo(next);
+      setReconnecting(false);
+      if (next.apply.phase === "failed") setShowLog(true);
+      if (startedFromSha.current && next.currentSha && next.currentSha !== startedFromSha.current) {
+        startedFromSha.current = null;
+        setTimeout(() => window.location.reload(), 1200);
+      }
+    } catch (e) {
+      if (startedFromSha.current) {
+        // Server is mid-restart; keep polling quietly until it comes back up.
+        setReconnecting(true);
+        return;
+      }
+      setError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const applyActive = info ? ACTIVE_UPDATE_PHASES.has(info.apply.phase) : false;
+
+  useEffect(() => {
+    if (!applyActive && !reconnecting) return;
+    const t = setInterval(() => void load(), 1500);
+    return () => clearInterval(t);
+  }, [applyActive, reconnecting, load]);
+
+  async function checkUpdates() {
+    setError(null);
+    setChecking(true);
+    setAckRisk(false);
+    try {
+      setInfo(await api.post<UpdateInfo>("/api/update/check"));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function runReview() {
+    if (!info?.latestSha) return;
+    setError(null);
+    setReviewing(true);
+    setAckRisk(false);
+    try {
+      setInfo(await api.post<UpdateInfo>("/api/update/review", { targetSha: info.latestSha }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setReviewing(false);
+    }
+  }
+
+  async function applyUpdate() {
+    if (!info?.latestSha) return;
+    setError(null);
+    setApplying(true);
+    startedFromSha.current = info.currentSha;
+    try {
+      const next = await api.post<UpdateInfo>("/api/update/apply", {
+        targetSha: info.latestSha,
+        acknowledgeRisk: ackRisk || undefined,
+      });
+      setInfo(next);
+    } catch (e) {
+      startedFromSha.current = null;
+      setError((e as Error).message);
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  if (!info && !error) return <div className="spinner" aria-label="Loading update status" />;
+
+  const totalIns = info?.files.reduce((s, f) => s + f.insertions, 0) ?? 0;
+  const totalDel = info?.files.reduce((s, f) => s + f.deletions, 0) ?? 0;
+  const busy = checking || reviewing || applying || applyActive || reconnecting;
+  const review = info?.review ?? null;
+  const canInstall =
+    Boolean(info?.supported && info.behind > 0 && info.ahead === 0 && info.latestSha && review && info.helperInstalled) &&
+    !busy &&
+    (review?.verdict !== "suspicious" || ackRisk);
+
+  return (
+    <>
+      {info && (
+        <section className="dialog-section card">
+          <div className="section-head">
+            <h3>HomeWarden v{info.version}</h3>
+            {info.supported && (
+              <span className={`tag ${info.behind > 0 ? "tag-warn" : info.checkedAt ? "tag-ready" : ""}`}>
+                {info.behind > 0
+                  ? `${info.behind} update${info.behind === 1 ? "" : "s"} available`
+                  : info.checkedAt
+                    ? "Up to date"
+                    : "Not checked"}
+              </span>
+            )}
+          </div>
+          {info.supported ? (
+            <>
+              <p className="hint mono">
+                {info.branch} @ {info.currentShortSha}
+                {info.latestShortSha && info.behind > 0 ? ` → ${info.latestShortSha}` : ""} · {info.remoteUrl}
+              </p>
+              <div className="update-bar">
+                <span className="muted small">
+                  {info.checkedAt ? `Checked ${timeAgo(info.checkedAt)}` : "Checks the configured git origin without touching your install."}
+                </span>
+                <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void checkUpdates()}>
+                  {checking ? "Checking…" : "Check for updates"}
+                </button>
+              </div>
+              {info.ahead > 0 && (
+                <p className="alert">
+                  Local checkout has {info.ahead} commit{info.ahead === 1 ? "" : "s"} ahead of origin/{info.branch}; fast-forward updates are disabled.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="hint">{info.unsupportedReason ?? "Self-updates are unavailable for this installation."}</p>
+          )}
+        </section>
+      )}
+
+      {info && (info.apply.phase !== "idle" || reconnecting) && (
+        <section className="dialog-section card">
+          <div className="section-head">
+            <h3>Update progress</h3>
+            <span
+              className={`tag ${
+                info.apply.phase === "done"
+                  ? "tag-ready"
+                  : info.apply.phase === "failed"
+                    ? "tag-danger"
+                    : "tag-warn"
+              }`}
+            >
+              {reconnecting ? "Restarting" : PHASE_LABEL[info.apply.phase]}
+            </span>
+          </div>
+          <p className="hint">
+            {reconnecting ? "Waiting for HomeWarden to come back online on the new version…" : info.apply.message}
+          </p>
+          {info.apply.phase === "done" && (
+            <div className="row-actions">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => window.location.reload()}>
+                Reload dashboard
+              </button>
+            </div>
+          )}
+          {info.apply.log && (
+            <div className="update-log-wrap">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowLog((s) => !s)}>
+                {showLog ? "Hide log" : "Show log"}
+              </button>
+              {showLog && <pre className="update-log mono">{info.apply.log}</pre>}
+            </div>
+          )}
+        </section>
+      )}
+
+      {info && info.supported && info.behind > 0 && (
+        <>
+          <section className="dialog-section card">
+            <div className="section-head">
+              <h3>Changelog</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowFiles((s) => !s)}>
+                {info.files.length} file{info.files.length === 1 ? "" : "s"} (+{totalIns} / -{totalDel})
+              </button>
+            </div>
+            <ul className="commit-list">
+              {info.commits.map((c) => (
+                <li key={c.sha} className="commit-row">
+                  <div className="commit-head">
+                    <code className="commit-sha">{c.shortSha}</code>
+                    <span className="commit-subject">{c.subject}</span>
+                  </div>
+                  <span className="muted small">
+                    {c.author} · {new Date(c.date).toLocaleDateString()}
+                  </span>
+                  {c.body && <p className="commit-body muted small">{c.body}</p>}
+                </li>
+              ))}
+            </ul>
+            {showFiles && info.files.length > 0 && (
+              <ul className="file-stat-list mono">
+                {info.files.map((f) => (
+                  <li key={f.path}>
+                    <span className="file-stat-path">{f.path}</span>
+                    <span className="file-stat-nums">
+                      <span className="stat-ins">+{f.insertions}</span> <span className="stat-del">-{f.deletions}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="dialog-section card">
+            <div className="section-head">
+              <h3>AI security review</h3>
+              {review && (
+                <span
+                  className={`tag ${
+                    review.verdict === "clean" ? "tag-ready" : review.verdict === "caution" ? "tag-warn" : "tag-danger"
+                  }`}
+                >
+                  {review.verdict === "clean" ? "Clean" : review.verdict === "caution" ? "Caution" : "Suspicious"}
+                </span>
+              )}
+            </div>
+            <p className="hint">
+              Runs a separate tool-less reviewer model on the exact incoming diff to check for backdoors, credential leaks, weakened gates, or
+              supply-chain tampering before you install.
+            </p>
+            <div className="update-bar">
+              <span className="muted small">
+                {review ? `Reviewed ${review.targetSha.slice(0, 7)} with ${review.model} · ${timeAgo(review.reviewedAt)}` : "Required before installing."}
+              </span>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void runReview()}>
+                {reviewing ? "Reviewing diff…" : review ? "Re-run review" : "Run security review"}
+              </button>
+            </div>
+            {review && (
+              <div className="review-box">
+                <p className="review-summary">{review.summary}</p>
+                {review.highlights.length > 0 && (
+                  <ul className="review-highlights">
+                    {review.highlights.map((h, i) => (
+                      <li key={i}>{h}</li>
+                    ))}
+                  </ul>
+                )}
+                {review.findings.length > 0 && (
+                  <ul className="review-findings">
+                    {review.findings.map((f, i) => (
+                      <li key={i} className={`finding finding-${f.severity}`}>
+                        <div className="finding-head">
+                          <span className={`risk risk-${f.severity === "high" ? "high" : f.severity === "warn" ? "medium" : "low"}`}>
+                            {f.severity}
+                          </span>
+                          <strong>{f.title}</strong>
+                          <code className="muted small">{f.file}</code>
+                        </div>
+                        <p className="muted small">{f.detail}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="dialog-section card">
+            <div className="section-head">
+              <h3>Install update</h3>
+            </div>
+            {!review ? (
+              <p className="hint">Run the AI security review above first so the exact target commit is audited before installing.</p>
+            ) : info.helperInstalled ? (
+              <>
+                {review.verdict === "suspicious" && (
+                  <label className="checkbox update-ack">
+                    <input type="checkbox" checked={ackRisk} onChange={(e) => setAckRisk(e.target.checked)} />
+                    <span>This review flagged suspicious findings. I inspected the diff myself and accept the risk.</span>
+                  </label>
+                )}
+                <div className="update-install-row">
+                  <p className="hint">
+                    Fast-forwards to reviewed commit <code>{info.latestShortSha}</code>, rebuilds, rolls back automatically if the build fails, and
+                    restarts HomeWarden.
+                  </p>
+                  <HoldToInstall disabled={!canInstall} busy={applying || applyActive} onConfirm={() => void applyUpdate()} />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="hint">
+                  One-click web updates need the root systemd helper (<code>homewarden-update.path</code>). Run this command once as root to install
+                  the reviewed commit <code>{info.latestShortSha}</code> and enable in-app updates going forward:
+                </p>
+                {info.manualCommand && <CodeBox code={info.manualCommand} />}
+              </>
+            )}
+          </section>
+        </>
+      )}
+
+      {error && <p className="alert">{error}</p>}
+    </>
+  );
+}
+
+/** Deliberate press-and-hold so an update and service restart can't be triggered by a stray tap. */
+function HoldToInstall({ disabled, busy, onConfirm }: { disabled: boolean; busy: boolean; onConfirm: () => void }) {
+  const HOLD_MS = 900;
+  const [progress, setProgress] = useState(0);
+  const raf = useRef<number>(0);
+  const started = useRef<number | null>(null);
+  const done = useRef(false);
+
+  const tick = (t: number) => {
+    if (started.current === null) started.current = t;
+    const p = Math.min(1, (t - started.current) / HOLD_MS);
+    setProgress(p);
+    if (p >= 1) {
+      if (!done.current) {
+        done.current = true;
+        navigator.vibrate?.(30);
+        onConfirm();
+      }
+      return;
+    }
+    raf.current = requestAnimationFrame(tick);
+  };
+
+  const start = () => {
+    if (disabled || busy) return;
+    done.current = false;
+    started.current = null;
+    raf.current = requestAnimationFrame(tick);
+  };
+  const cancel = () => {
+    cancelAnimationFrame(raf.current);
+    setProgress(0);
+  };
+
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+
+  return (
+    <button
+      type="button"
+      className="btn btn-approve"
+      disabled={disabled || busy}
+      onPointerDown={start}
+      onPointerUp={cancel}
+      onPointerLeave={cancel}
+      onPointerCancel={cancel}
+      onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if ((e.key === " " || e.key === "Enter") && !e.repeat) start();
+      }}
+      onKeyUp={cancel}
+      aria-label="Hold to install update"
+    >
+      <span className="hold-fill" style={{ transform: `scaleX(${progress})` }} />
+      <span className="hold-label">{busy ? "Installing…" : progress > 0 && progress < 1 ? "Keep holding…" : "Hold to install"}</span>
+    </button>
   );
 }

@@ -122,6 +122,7 @@ describe("evaluatePolicy", () => {
       "env | grep KEY",
       "echo $ANTHROPIC_AUTH_TOKEN",
       "cat /proc/1/environ",
+      "sudo /usr/local/bin/homewarden-update",
     ]) {
       expect(bash(cmd).verdict, cmd).toBe("deny");
     }

@@ -2310,6 +2310,214 @@ select:focus {
   color: var(--amber);
 }
 
+.tag-ready {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.tag-warn {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.tag-danger {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+/* ---------- Settings: Update ---------- */
+
+.update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.commit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.commit-row {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.commit-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.commit-sha {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--teal);
+}
+
+.commit-subject {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.commit-body {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-stat-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.file-stat-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.file-stat-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-stat-nums {
+  flex: none;
+}
+
+.stat-ins {
+  color: var(--green);
+}
+
+.stat-del {
+  color: var(--red);
+}
+
+.review-box {
+  display: grid;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.review-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.review-highlights {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.review-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.finding {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.finding-high {
+  border-color: rgba(251, 113, 133, 0.45);
+}
+
+.finding-warn {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.finding-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.finding p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.update-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--red);
+}
+
+.update-install-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.update-install-row .hint {
+  flex: 1;
+  min-width: 200px;
+}
+
+.update-log-wrap {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.update-log {
+  width: 100%;
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .success {
   margin: 0;
   padding: 10px 12px;

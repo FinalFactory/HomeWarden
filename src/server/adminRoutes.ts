@@ -8,6 +8,7 @@ import { HostError, HostInputSchema, type Hosts } from "./hosts.js";
 import { SettingsSchema, type ModelCatalog, type SettingsStore } from "./settings.js";
 import type { JsonLines } from "./store.js";
 import type { SecretVault } from "./agent/secrets.js";
+import { UpdateError, type Updater } from "./updater.js";
 
 export interface AdminDeps {
   sessions: SessionStore;
@@ -17,19 +18,25 @@ export interface AdminDeps {
   audit: JsonLines;
   secrets: SecretVault;
   notes: HostNotes;
+  updater: Updater;
 }
 
 /** Spawns ssh/ssh-keyscan, so keep it modest. */
 const sshRateLimit = { rateLimit: { max: 20, timeWindow: "1 minute" } };
+/** Git fetch / AI review / update trigger: low frequency admin actions. */
+const updateRateLimit = { rateLimit: { max: 10, timeWindow: "1 minute" } };
 const IdParams = z.object({ id: z.string().uuid() });
 const UnsealBody = z.object({ target: z.string().min(1).max(4_096) });
 const TrustBody = z.object({ fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/) });
 // Line endings may grow the text on the way; the store checks the real limit.
 const NoteBody = z.object({ content: z.string().max(LIMITS.hostNoteChars * 2), revision: z.number().int().min(0) });
+const ShaRe = /^[0-9a-f]{40}$/;
+const UpdateReviewBody = z.object({ targetSha: z.string().regex(ShaRe) });
+const UpdateApplyBody = z.object({ targetSha: z.string().regex(ShaRe), acknowledgeRisk: z.boolean().optional() });
 
 /** Settings (models/effort), SSH hosts with their notes and sealed secret files. Every route needs a signed-in session. */
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void {
-  const { settings, catalog, hosts, audit, secrets, notes } = deps;
+  const { settings, catalog, hosts, audit, secrets, notes, updater } = deps;
   const auth = { preHandler: requireSession(deps.sessions) };
 
   app.get("/api/settings", auth, async () => ({
@@ -126,6 +133,48 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     audit.append({ event: "secret.unseal", target: parsed.data.target, by: req.session!.deviceName });
     return { sealed: secrets.listSealed() };
   });
+
+  // Self-update: read-only git check, independent tool-less AI security review, and SHA-pinned handoff.
+  app.get("/api/update", auth, async (_req, reply) => handle(reply, () => updater.info()));
+
+  app.post("/api/update/check", { ...auth, config: updateRateLimit }, async (req, reply) =>
+    handle(reply, async () => {
+      const info = await updater.check();
+      audit.append({ event: "update.check", currentSha: info.currentSha, latestSha: info.latestSha, behind: info.behind, by: req.session!.deviceName });
+      return info;
+    }),
+  );
+
+  app.post("/api/update/review", { ...auth, config: updateRateLimit }, async (req, reply) =>
+    handle(reply, async () => {
+      const { targetSha } = UpdateReviewBody.parse(req.body);
+      const info = await updater.review(targetSha);
+      audit.append({
+        event: "update.review",
+        targetSha,
+        verdict: info.review?.verdict ?? null,
+        findings: info.review?.findings.length ?? 0,
+        by: req.session!.deviceName,
+      });
+      return info;
+    }),
+  );
+
+  app.post("/api/update/apply", { ...auth, config: updateRateLimit }, async (req, reply) =>
+    handle(reply, async () => {
+      const { targetSha, acknowledgeRisk } = UpdateApplyBody.parse(req.body);
+      const info = await updater.apply(targetSha, { acknowledgeRisk });
+      audit.append({
+        event: "update.apply",
+        fromSha: info.currentSha,
+        targetSha,
+        verdict: info.review?.verdict ?? null,
+        acknowledgedRisk: Boolean(acknowledgeRisk),
+        by: req.session!.deviceName,
+      });
+      return info;
+    }),
+  );
 }
 
 function parseInput(body: unknown) {
@@ -138,7 +187,9 @@ async function handle(reply: FastifyReply, fn: () => unknown): Promise<unknown> 
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof HostError || err instanceof NoteError) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof HostError || err instanceof NoteError || err instanceof UpdateError) {
+      return reply.code(err.status).send({ error: err.message });
+    }
     if (err instanceof z.ZodError) return reply.code(400).send({ error: "Invalid request." });
     throw err;
   }

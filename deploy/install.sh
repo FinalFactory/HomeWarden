@@ -78,8 +78,12 @@ EOF
 chmod 0755 /usr/local/bin/homewarden-cli
 
 echo "==> systemd"
+install -m 0755 "$APP_DIR/deploy/homewarden-update.sh" /usr/local/bin/homewarden-update
 install -m 0644 "$APP_DIR/deploy/homewarden.service" /etc/systemd/system/homewarden.service
+install -m 0644 "$APP_DIR/deploy/homewarden-update.service" /etc/systemd/system/homewarden-update.service
+install -m 0644 "$APP_DIR/deploy/homewarden-update.path" /etc/systemd/system/homewarden-update.path
 systemctl daemon-reload
+systemctl enable --now homewarden-update.path >/dev/null
 systemctl enable homewarden >/dev/null
 systemctl restart homewarden
 

@@ -134,7 +134,7 @@ Then:
 
 `HW_PUBLIC_ORIGIN` must be exactly the URL you open, because passkeys are bound to that hostname. Changing it later means enrolling every device again.
 
-Update: `cd /opt/homewarden && git pull && deploy/install.sh`.
+Update: open *Settings → Update* in the dashboard (checks `origin`, shows the changelog, runs a tool-less AI security review on the diff, and installs the reviewed commit via `homewarden-update.path`), or manually as root: `cd /opt/homewarden && git pull && deploy/install.sh`.
 
 Admin CLI on the LXC: `homewarden-cli enroll | revoke-sessions | list`. From the Proxmox host, use the full path, because `pct exec` runs with a minimal `PATH` that lacks `/usr/local/bin`: `pct exec <id> -- /usr/local/bin/homewarden-cli enroll`.
 
@@ -158,6 +158,7 @@ Open the gear icon in the top bar (or click a model chip).
 
 - **Models**: model and effort (`low` … `max`) for the chat agent and the checker. The model list comes from your gateway. Changes are saved in `HW_DATA_DIR/settings.json` and apply right away: the chat agent switches mid-conversation, the checker uses them from its next review. The `HW_*_MODEL` / `HW_*_EFFORT` env values are only the defaults.
 - **Secrets**: files that received a secret and are sealed against the agent. *Unseal* lets the agent read and change such a file again, including the secret in it.
+- **Update**: checks your configured git `origin` without modifying `/opt/homewarden`, shows the commit changelog and changed files, and runs a separate tool-less reviewer model on the exact incoming diff to flag backdoors, credential leaks, weakened gates or supply-chain tampering. Once reviewed, press-and-hold **Hold to install** hands the exact commit SHA to a root systemd helper (`homewarden-update.path` / `homewarden-update.service`, installed by `deploy/install.sh`) that fast-forwards, rebuilds (rolling back automatically on failure) and restarts HomeWarden.
 - **Hosts**: the machines the agent may reach over SSH. HomeWarden creates its own ed25519 key in `HW_DATA_DIR/ssh` on first start.
   1. **Add host**: pick the type, then a short name (the agent runs `ssh <name>`), the address, the login user, and a description the agent reads. The type decides the setup steps and tells the agent what kind of machine it is:
      - **Linux server or VM** / **Proxmox VE host**: one command for a root shell. It installs OpenSSH if missing (apt or apk), installs the key (idempotent), optionally creates a non-root user with passwordless sudo, and prints the host key fingerprint.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply a reviewed HomeWarden update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/bin/homewarden-update

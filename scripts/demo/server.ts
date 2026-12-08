@@ -27,6 +27,7 @@ import {
   type HostSetup,
   type SealedFile,
   type ServerEvent,
+  type UpdateInfo,
 } from "../../src/shared/protocol.js";
 
 const HOST = "127.0.0.1";
@@ -294,6 +295,41 @@ app.get("/api/hosts/:id/setup", async (): Promise<HostSetup> => ({
   fingerprintCommand: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
 }));
 app.get("/api/secrets/sealed", async () => ({ sealed }));
+app.get("/api/update", async (): Promise<UpdateInfo> => ({
+  supported: true,
+  version: "0.1.0",
+  branch: "main",
+  remoteUrl: "https://github.com/FinalFactory/HomeWarden.git",
+  currentSha: "1111111111111111111111111111111111111111",
+  currentShortSha: "1111111",
+  latestSha: "2222222222222222222222222222222222222222",
+  latestShortSha: "2222222",
+  behind: 2,
+  ahead: 0,
+  upToDate: false,
+  commits: [
+    { sha: "2222222222222222222222222222222222222222", shortSha: "2222222", date: new Date(at(12)).toISOString(), author: "HomeWarden", subject: "feat: show specific title and scope on checker approval cards", body: "" },
+    { sha: "1999999999999999999999999999999999999999", shortSha: "1999999", date: new Date(at(35)).toISOString(), author: "HomeWarden", subject: "fix(web): stop incoming approvals from stealing chat focus", body: "" },
+  ],
+  files: [
+    { path: "src/server/agent/checker.ts", insertions: 36, deletions: 4 },
+    { path: "src/web/components/CheckerPanel.tsx", insertions: 10, deletions: 2 },
+  ],
+  checkedAt: at(2),
+  helperInstalled: true,
+  manualCommand: null,
+  review: {
+    targetSha: "2222222222222222222222222222222222222222",
+    verdict: "clean",
+    summary: "Adds clearer approval titles and fixes focus stealing on incoming approvals. No security regressions or suspicious code found.",
+    highlights: ["Approval cards now show a concrete headline and target scope", "Incoming approvals no longer steal focus while typing in chat"],
+    findings: [],
+    truncated: false,
+    reviewedAt: at(1),
+    model: settings.checker.model,
+  },
+  apply: { phase: "idle", targetSha: null, previousSha: null, startedAt: null, finishedAt: null, message: "", log: "" },
+}));
 app.get("/api/security", async () => ({
   passkeys: [
     { id: "pk-phone", name: "Phone", createdAt: at(60 * 24 * 30), lastUsedAt: at(20), transports: ["internal", "hybrid"] },

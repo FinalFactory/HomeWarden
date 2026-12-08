@@ -217,6 +217,84 @@ export interface SetupStep {
   blocks: SetupBlock[];
 }
 
+export interface UpdateCommit {
+  sha: string;
+  shortSha: string;
+  date: string;
+  author: string;
+  subject: string;
+  body: string;
+}
+
+export interface UpdateFileStat {
+  path: string;
+  insertions: number;
+  deletions: number;
+}
+
+export type UpdateFindingSeverity = "info" | "warn" | "high";
+
+export interface UpdateFinding {
+  severity: UpdateFindingSeverity;
+  file: string;
+  title: string;
+  detail: string;
+}
+
+export type UpdateReviewVerdict = "clean" | "caution" | "suspicious";
+
+export interface UpdateReview {
+  /** Exact commit SHA this review inspected; install is pinned to this SHA. */
+  targetSha: string;
+  verdict: UpdateReviewVerdict;
+  summary: string;
+  /** User-facing changelog bullets derived from the inspected diff. */
+  highlights: string[];
+  findings: UpdateFinding[];
+  /** True when the diff exceeded the review size cap (fail-closed: never "clean"). */
+  truncated: boolean;
+  reviewedAt: number;
+  model: string;
+}
+
+export type UpdateApplyPhase = "idle" | "queued" | "fetching" | "installing" | "building" | "restarting" | "done" | "failed";
+
+export interface UpdateApplyState {
+  phase: UpdateApplyPhase;
+  targetSha: string | null;
+  previousSha: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  message: string;
+  log: string;
+}
+
+export interface UpdateInfo {
+  supported: boolean;
+  unsupportedReason?: string;
+  version: string;
+  branch: string;
+  remoteUrl: string;
+  currentSha: string;
+  currentShortSha: string;
+  latestSha: string | null;
+  latestShortSha: string | null;
+  behind: number;
+  ahead: number;
+  upToDate: boolean;
+  commits: UpdateCommit[];
+  files: UpdateFileStat[];
+  checkedAt: number | null;
+  /** True when the root systemd helper (homewarden-update.path) is installed. */
+  helperInstalled: boolean;
+  /** Copyable root update command pinned to latestSha when the helper is absent. */
+  manualCommand: string | null;
+  /** Latest AI security review when it matches both currentSha and latestSha. */
+  review: UpdateReview | null;
+  /** Live status written by the root update helper. */
+  apply: UpdateApplyState;
+}
+
 /** Ready-made setup instructions for one host, built by the server per host kind. */
 export interface HostSetup {
   steps: SetupStep[];
