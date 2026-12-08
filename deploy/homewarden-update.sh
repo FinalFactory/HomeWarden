@@ -70,7 +70,8 @@ fail() {
     if [[ "$NPM_TOUCHED" -eq 1 ]]; then
       (cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund) >>"$LOG_FILE" 2>&1 || true
     fi
-    chown -R root:root "$APP_DIR" || true
+    chown -R root:root "$APP_DIR"
+git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$" || true || true
     systemctl restart homewarden >>"$LOG_FILE" 2>&1 || true
     msg="$msg Rolled back to ${PREV_SHA:0:7}."
   fi
@@ -129,6 +130,7 @@ npm run build >>"$LOG_FILE" 2>&1 || fail "npm run build failed."
 npm prune --omit=dev --no-audit --no-fund >>"$LOG_FILE" 2>&1 || fail "npm prune failed."
 
 chown -R root:root "$APP_DIR"
+git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$" || true
 
 # Keep unit files and this helper up to date when they change in an update.
 install -m 0644 "$APP_DIR/deploy/homewarden.service" /etc/systemd/system/homewarden.service

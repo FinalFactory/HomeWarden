@@ -270,7 +270,11 @@ export class Updater {
     if ("unsupportedReason" in meta) throw new UpdateError(meta.unsupportedReason, 400);
 
     await this.ensureMirror();
-    await this.git(this.mirrorDir, ["fetch", "--no-tags", "--force", this.appDir, "HEAD:refs/local/head"]);
+    try {
+      await this.git(this.mirrorDir, ["fetch", "--no-tags", "--force", this.appDir, "HEAD:refs/local/head"]);
+    } catch (err) {
+      throw new UpdateError(`Could not read local checkout (${gitErrorText(err) || "git fetch failed"}).`, 500);
+    }
     try {
       await this.git(this.mirrorDir, [
         "fetch",
@@ -280,8 +284,8 @@ export class Updater {
         `refs/heads/${meta.branch}:refs/remotes/origin/${meta.branch}`,
       ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new UpdateError(`Could not reach git remote (${meta.remoteUrl}): ${msg.slice(0, 200)}`, 502);
+      const detail = gitErrorText(err) || (err instanceof Error ? err.message : String(err));
+      throw new UpdateError(`Could not reach git remote (${meta.remoteUrl}): ${detail.slice(0, 200)}`, 502);
     }
 
     const latestSha = (await this.git(this.mirrorDir, ["rev-parse", `refs/remotes/origin/${meta.branch}`])).trim();
@@ -483,8 +487,14 @@ export class Updater {
       }
       if (!rawRemoteUrl) return { version, unsupportedReason: "No git origin remote is configured." };
       return { version, branch, rawRemoteUrl, remoteUrl: sanitizeRemoteUrl(rawRemoteUrl), currentSha };
-    } catch {
-      return { version, unsupportedReason: "Install directory is not a git checkout with an origin remote." };
+    } catch (err) {
+      const detail = gitErrorText(err);
+      return {
+        version,
+        unsupportedReason: detail
+          ? `Install directory is not a usable git checkout (${detail}).`
+          : "Install directory is not a git checkout with an origin remote.",
+      };
     }
   }
 
@@ -616,7 +626,10 @@ export class Updater {
   }
 
   private async git(cwd: string, args: string[]): Promise<string> {
-    const { stdout } = await execFile("git", args, {
+    // /opt/homewarden is owned by root while this server runs as the unprivileged service user,
+    // so tell git that our own appDir is a safe directory (both directly and in child processes).
+    const safeDir = this.appDir.replace(/\\/g, "/");
+    const { stdout } = await execFile("git", ["-c", `safe.directory=${safeDir}`, ...args], {
       cwd,
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,
@@ -624,6 +637,16 @@ export class Updater {
     });
     return stdout;
   }
+}
+
+function gitErrorText(err: unknown): string {
+  const stderr = typeof err === "object" && err !== null && "stderr" in err && typeof err.stderr === "string" ? err.stderr : "";
+  const firstLine = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return "";
+  return firstLine.replace(/https?:\/\/[^@\s]+@/g, "https://").slice(0, 200);
 }
 
 function finalizeReview(raw: ReviewOutput, targetSha: string, truncated: boolean, model: string): UpdateReview {
