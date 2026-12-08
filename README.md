@@ -31,6 +31,7 @@ watch every file it changes as a live diff, and approve what matters with a pres
 - **Your hosts over SSH**: Proxmox hosts and LXCs, Linux servers, Unraid, Home Assistant OS and other devices, each with ready-made setup steps and a pinned host key.
 - **Host notes**: the agent writes down what it learns about each host (which services and guests run there, their paths, how to update them), so it doesn't have to search again next time. You read and edit the notes in *Settings → Hosts*. The agent checks a note before relying on it.
 - **Several chats side by side**, each with its own agent session, history and cost.
+- **Reviewed in-app updates**: check for new commits with changelog and file stats, run a separate tool-less AI security audit on the exact incoming diff before installing, and apply with a press-and-hold (automatic rollback on build failure).
 - **Passkey-only login**, enrollment codes for new devices, and an audit log of every decision.
 
 <table>
@@ -95,7 +96,18 @@ watch every file it changes as a live diff, and approve what matters with a pres
 | Sessions | Random 256-bit token in an `HttpOnly; Secure; SameSite=Strict` cookie. Only its SHA-256 is stored. 12 h idle timeout and 7 day absolute limit (configurable). You can list and revoke sessions; removing a passkey ends its sessions. |
 | Requests | Origin check on every state-changing request and on the WebSocket upgrade. Strict CSP, HSTS, `frame-ancestors 'none'`, `no-referrer`, `no-store`. Auth routes are limited to 10 requests per minute. |
 | Secrets | The env file (`/etc/homewarden/homewarden.env`) is `0600 root:root`, and the unit hides `/etc/homewarden` from the service with `InaccessiblePaths`; systemd reads it before dropping privileges. The token is then deleted from `process.env`, passed only to the agent subprocess, and never goes to the browser or the logs. |
-| Audit | Logins, enrollments, revocations and every gated decision, including rule-allowed lookups, go to `HW_DATA_DIR/audit.log` (JSONL). |
+| Updates | `/opt/homewarden` stays `root:root`. Update checks fetch into a private mirror, a tool-less AI reviewer audits the exact incoming diff (failing closed on errors or truncation), and a narrow root systemd helper (`homewarden-update.path`) only fast-forwards to the exact reviewed 40-char commit SHA from `origin`, rolling back on failure. |
+| Audit | Logins, enrollments, revocations, update actions and every gated decision, including rule-allowed lookups, go to `HW_DATA_DIR/audit.log` (JSONL). |
+
+### How self-updates are secured
+
+Because HomeWarden can reach your homelab over SSH and a shell, an unverified auto-updater would turn a compromised GitHub account or npm package into instant root access across your machines. In-app updates (*Settings → Update*) are built around five boundaries:
+
+1. **The app stays root-owned and never auto-updates.** Checks run only when you ask, using a private bare git mirror in `HW_DATA_DIR/update-mirror.git` without touching `/opt/homewarden`. The `homewarden` service user and the AI agent have no write access to HomeWarden's own code.
+2. **Independent AI security review before install.** Before installing, a separate **tool-less** reviewer model inspects the exact `git diff` between your running commit and the target commit. Commit messages and diffs are XML-escaped as untrusted data (so comments can't talk the reviewer into saying "clean"), and source, `deploy/` and `package.json` diffs are placed ahead of `package-lock.json` so lockfile noise can't crowd out code. It looks specifically for backdoors, credential exfiltration, weakened gates/auth/systemd hardening, suspicious dependencies or install scripts, and prompt injection. Any error, refusal or truncated diff fails closed and is never marked *Clean*.
+3. **Pinned to the exact reviewed commit (no TOCTOU).** You cannot install an unreviewed commit, and installing pins the exact 40-character commit SHA you just reviewed rather than pulling whatever happens to be on `main` later. Starting an update requires a deliberate press-and-hold (plus an explicit risk checkbox if the review flagged *Suspicious*).
+4. **Narrow root helper with automatic rollback.** Applying an update hands only `{ targetSha, expectedCurrentSha }` to `homewarden-update.path` / `homewarden-update.service`, which runs `/usr/local/bin/homewarden-update` as `root` in its own systemd cgroup. The helper ignores any URL or branch from the request, fetches strictly from `/opt/homewarden`'s root-owned `origin`, verifies the SHA is a fast-forward on `origin/<branch>`, refuses a dirty checkout, backs up `dist/`, rebuilds, and automatically rolls back to the previous commit and restarts HomeWarden if `npm ci`, `npm run build`, or the post-update health check fails.
+5. **Agent lock-out and audit trail.** `policy.ts` hard-denies `HW_DATA_DIR`, `/opt/homewarden`, and `homewarden-update`. Every check, review verdict, and install trigger is logged to `HW_DATA_DIR/audit.log`. If you prefer never running a root helper, skip or disable `homewarden-update.path` and copy the SHA-pinned root command shown in the UI instead.
 
 ### Known limitations (read before giving it sudo)
 
@@ -107,6 +119,7 @@ watch every file it changes as a live diff, and approve what matters with a pres
 - Every managed host trusts HomeWarden's SSH key with the login you chose. A `root` login or passwordless sudo there means the agent, once an action passes the gate, has root on that machine too. Use a separate user without sudo for hosts the agent should only inspect.
 - With `tailscale serve`, the trusted proxy is loopback, which the agent can also reach. It could forge `X-Forwarded-For` (rate-limit identity) and `Tailscale-User-Login` on requests it makes itself. It still needs a passkey to log in.
 - Sealed secret files are protected by the rules and the checker, not by file permissions: the agent runs as the same user that wrote them. The rules deny the file by name and ask before anything reaches its folder (searches, `cd`, globs), but a shell command can still find it in ways regexes can't see. A held value is hidden from tool results while HomeWarden holds it (one hour), not from the error text of a failed tool call, and not once it was transformed (base64, split). Rotate a secret the agent may have seen.
+- In-app updates rely on an AI diff review as a second pair of eyes, not a formal proof — a subtle or obfuscated backdoor (especially inside transitive npm dependencies) can still slip past an automated review, so inspect sensitive or *Caution*/*Suspicious* updates yourself. Because the agent shares the `homewarden` Unix user, bypassing `policy.ts` to write `HW_DATA_DIR/update-request.json` could at most trigger a fast-forward to a commit already on your root-owned `origin/<branch>` (never arbitrary code or another repo); disable `homewarden-update.path` if you want updates strictly manual.
 - One owner. Several chats, but it isn't designed to be multi-user.
 
 ## Install on a Proxmox LXC (Debian 12/13)
@@ -245,7 +258,7 @@ src/server/        Fastify server
   hub.ts           state + broadcast to dashboards
 src/shared/        protocol types shared by server and web
 src/web/           React dashboard (motion animations)
-deploy/            install.sh, systemd unit, sudoers example, Traefik example
+deploy/            install.sh, systemd units (app + root update helper), sudoers example, Traefik example
 scripts/           git hooks, publishing helper, demo server and screenshots
 docs/screenshots/  README images (taken from the demo)
 test/              vitest unit tests
