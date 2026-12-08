@@ -53,6 +53,7 @@ fi
 chown -R root:root "$APP_DIR"
 # Allow the unprivileged homewarden service user to inspect the root-owned checkout for updates.
 git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$"
+git config --system --replace-all safe.directory "$APP_DIR/.git" "^${APP_DIR}/\.git$"
 cd "$APP_DIR"
 npm ci --no-audit --no-fund
 npm run build

@@ -271,11 +271,6 @@ export class Updater {
 
     await this.ensureMirror();
     try {
-      await this.git(this.mirrorDir, ["fetch", "--no-tags", "--force", this.appDir, "HEAD:refs/local/head"]);
-    } catch (err) {
-      throw new UpdateError(`Could not read local checkout (${gitErrorText(err) || "git fetch failed"}).`, 500);
-    }
-    try {
       await this.git(this.mirrorDir, [
         "fetch",
         "--no-tags",
@@ -286,6 +281,19 @@ export class Updater {
     } catch (err) {
       const detail = gitErrorText(err) || (err instanceof Error ? err.message : String(err));
       throw new UpdateError(`Could not reach git remote (${meta.remoteUrl}): ${detail.slice(0, 200)}`, 502);
+    }
+
+    // If currentSha is already in the fetched remote history (normal installs), point refs/local/head
+    // directly at it; only fetch from the root-owned local checkout when local-only commits exist.
+    const hasCurrent = await this.hasCommit(this.mirrorDir, meta.currentSha);
+    if (hasCurrent) {
+      await this.git(this.mirrorDir, ["update-ref", "refs/local/head", meta.currentSha]);
+    } else {
+      try {
+        await this.git(this.mirrorDir, ["fetch", "--no-tags", "--force", this.appDir, "HEAD:refs/local/head"]);
+      } catch (err) {
+        throw new UpdateError(`Could not read local checkout (${gitErrorText(err) || "git fetch failed"}).`, 500);
+      }
     }
 
     const latestSha = (await this.git(this.mirrorDir, ["rev-parse", `refs/remotes/origin/${meta.branch}`])).trim();
@@ -625,11 +633,21 @@ export class Updater {
     return parsed.data;
   }
 
+  private async hasCommit(cwd: string, sha: string): Promise<boolean> {
+    try {
+      await this.git(cwd, ["cat-file", "-e", `${sha}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async git(cwd: string, args: string[]): Promise<string> {
     // /opt/homewarden is owned by root while this server runs as the unprivileged service user,
-    // so tell git that our own appDir is a safe directory (both directly and in child processes).
+    // so tell git that both appDir and appDir/.git (checked by local git-upload-pack) are safe.
     const safeDir = this.appDir.replace(/\\/g, "/");
-    const { stdout } = await execFile("git", ["-c", `safe.directory=${safeDir}`, ...args], {
+    const safeGitDir = path.join(this.appDir, ".git").replace(/\\/g, "/");
+    const { stdout } = await execFile("git", ["-c", `safe.directory=${safeDir}`, "-c", `safe.directory=${safeGitDir}`, ...args], {
       cwd,
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,

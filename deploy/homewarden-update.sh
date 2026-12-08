@@ -71,7 +71,8 @@ fail() {
       (cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund) >>"$LOG_FILE" 2>&1 || true
     fi
     chown -R root:root "$APP_DIR"
-git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$" || true || true
+git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$" || true
+git config --system --replace-all safe.directory "$APP_DIR/.git" "^${APP_DIR}/\.git$" || true || true
     systemctl restart homewarden >>"$LOG_FILE" 2>&1 || true
     msg="$msg Rolled back to ${PREV_SHA:0:7}."
   fi
@@ -131,6 +132,7 @@ npm prune --omit=dev --no-audit --no-fund >>"$LOG_FILE" 2>&1 || fail "npm prune 
 
 chown -R root:root "$APP_DIR"
 git config --system --replace-all safe.directory "$APP_DIR" "^${APP_DIR}$" || true
+git config --system --replace-all safe.directory "$APP_DIR/.git" "^${APP_DIR}/\.git$" || true
 
 # Keep unit files and this helper up to date when they change in an update.
 install -m 0644 "$APP_DIR/deploy/homewarden.service" /etc/systemd/system/homewarden.service
