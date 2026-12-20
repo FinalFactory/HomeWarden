@@ -606,6 +606,7 @@ textarea:focus {
 
 .msg {
   max-width: 88%;
+  min-width: 0;
   padding: 10px 14px;
   border-radius: 16px;
   word-wrap: break-word;
@@ -652,6 +653,10 @@ textarea:focus {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-bottom-left-radius: 4px;
+}
+
+.msg-assistant:has(.md-table-wrap) {
+  max-width: 100%;
 }
 
 .msg-system {
@@ -966,6 +971,79 @@ textarea:focus {
 .code-block code {
   background: none;
   padding: 0;
+}
+
+.md-table-wrap {
+  margin: 8px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  scrollbar-width: thin;
+}
+
+.md-table-wrap:first-child {
+  margin-top: 0;
+}
+
+.md-table-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.md-table th,
+.md-table td {
+  padding: 7px 10px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-table th + th,
+.md-table td + td {
+  border-left: 1px solid var(--border);
+}
+
+.md-table thead th {
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.md-table tbody tr:nth-child(even) {
+  background: rgba(148, 163, 184, 0.03);
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.md-table .md-align-left {
+  text-align: left;
+}
+
+.md-table .md-align-center {
+  text-align: center;
+}
+
+.md-table .md-align-right {
+  text-align: right;
+}
+
+.md-table code {
+  font-size: 12px;
 }
 
 .msg-tool {

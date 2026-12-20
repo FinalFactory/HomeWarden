@@ -1,7 +1,8 @@
 import { memo, type ReactNode } from "react";
+import { parseBlocks, type TableAlign } from "./richTextBlocks";
 
 /**
- * Minimal, safe Markdown: fenced code, headings, bullet lists, inline code, bold.
+ * Minimal, safe Markdown: fenced code, headings, bullet lists, tables, inline code, bold.
  * Everything is rendered as React text; no HTML is ever injected.
  */
 export const RichText = memo(function RichText({ text }: { text: string }) {
@@ -24,61 +25,72 @@ export const RichText = memo(function RichText({ text }: { text: string }) {
   );
 });
 
-/** Paragraphs (blank-line separated), `#` headings and `-`/`*` bullet lists. */
+function alignClass(align: TableAlign | undefined) {
+  return align ? `md-align-${align}` : undefined;
+}
+
+/** Paragraphs (blank-line separated), `#` headings, `-`/`*` bullet lists, and GFM tables. */
 function Blocks({ text }: { text: string }) {
-  const out: ReactNode[] = [];
-  let para: string[] = [];
-  let list: string[] = [];
-  const flushPara = () => {
-    if (para.length) {
-      out.push(
-        <p key={out.length}>
-          <Inline text={para.join("\n")} />
-        </p>,
-      );
-    }
-    para = [];
-  };
-  const flushList = () => {
-    if (list.length) {
-      const items = list;
-      out.push(
-        <ul key={out.length}>
-          {items.map((l, i) => (
-            <li key={i}>
-              <Inline text={l} />
-            </li>
-          ))}
-        </ul>,
-      );
-    }
-    list = [];
-  };
-  for (const line of text.split("\n")) {
-    const heading = /^\s*#{1,6}\s+(.+)$/.exec(line);
-    const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
-    if (heading) {
-      flushPara();
-      flushList();
-      out.push(
-        <p key={out.length} className="md-h">
-          <Inline text={heading[1]} />
-        </p>,
-      );
-    } else if (bullet) {
-      flushPara();
-      list.push(bullet[1]);
-    } else if (!line.trim()) {
-      flushPara();
-      flushList();
-    } else {
-      flushList();
-      para.push(line);
-    }
-  }
-  flushPara();
-  flushList();
-  return <>{out}</>;
+  const blocks = parseBlocks(text);
+  return (
+    <>
+      {blocks.map((block, idx) => {
+        switch (block.type) {
+          case "heading":
+            return (
+              <p key={idx} className="md-h">
+                <Inline text={block.text} />
+              </p>
+            );
+          case "list":
+            return (
+              <ul key={idx}>
+                {block.items.map((item, i) => (
+                  <li key={i}>
+                    <Inline text={item} />
+                  </li>
+                ))}
+              </ul>
+            );
+          case "table":
+            return (
+              <div key={idx} className="md-table-wrap">
+                <table className="md-table">
+                  <thead>
+                    <tr>
+                      {block.headers.map((header, ci) => (
+                        <th key={ci} className={alignClass(block.align[ci])}>
+                          <Inline text={header} />
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  {block.rows.length > 0 && (
+                    <tbody>
+                      {block.rows.map((row, ri) => (
+                        <tr key={ri}>
+                          {row.map((cell, ci) => (
+                            <td key={ci} className={alignClass(block.align[ci])}>
+                              <Inline text={cell} />
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  )}
+                </table>
+              </div>
+            );
+          case "paragraph":
+            return (
+              <p key={idx}>
+                <Inline text={block.text} />
+              </p>
+            );
+        }
+      })}
+    </>
+  );
 }
 
 function Inline({ text }: { text: string }) {
