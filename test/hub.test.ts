@@ -11,6 +11,7 @@ import type { AgentSettings, DocChange, ServerEvent } from "../src/shared/protoc
 const settings: AgentSettings = {
   worker: { model: "claude-opus-5-5", effort: "high" },
   checker: { model: "claude-opus-5-5", effort: "medium" },
+  autoApprove: "mid",
 };
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -143,6 +144,52 @@ describe("Hub", () => {
     expect(hub.snapshot().docs).toEqual([]);
     expect(events).toEqual([{ type: "docs.clear" }]);
     expect(hub.clearDocs()).toBe(false);
+
+    hub.stop();
+  });
+
+  it("tracks, closes, interrupts, and clears terminal entries", () => {
+    const dir = freshDir();
+    const hub = new Hub(dir, settings);
+    hub.ensure(A, "chat A");
+    const events: ServerEvent[] = [];
+    hub.addClient({ send: (e) => events.push(e) });
+    events.length = 0;
+
+    hub.upsertTerminal({
+      id: "term-1",
+      conversationId: A,
+      toolUseId: "tu-1",
+      connection: "pve1",
+      command: "ssh pve1 'uptime'",
+      remoteCommand: "uptime",
+      stdout: "",
+      stderr: "",
+      status: "running",
+      startedAt: 100,
+    });
+    hub.upsertTerminal({
+      id: "term-2",
+      conversationId: A,
+      toolUseId: "tu-2",
+      connection: "docker1",
+      command: "ssh docker1 'docker ps'",
+      remoteCommand: "docker ps",
+      stdout: "CONTAINER ID\n",
+      stderr: "",
+      status: "done",
+      exitCode: 0,
+      startedAt: 200,
+      finishedAt: 300,
+      durationMs: 100,
+    });
+
+    hub.interruptTerminals(A);
+    expect(hub.snapshot().terminals.find((t) => t.id === "term-1")?.status).toBe("interrupted");
+    expect(hub.closeTerminal("pve1")).toBe(true);
+    expect(hub.snapshot().terminals.map((t) => t.connection)).toEqual(["docker1"]);
+    expect(hub.clearTerminals()).toBe(true);
+    expect(hub.snapshot().terminals).toEqual([]);
 
     hub.stop();
   });

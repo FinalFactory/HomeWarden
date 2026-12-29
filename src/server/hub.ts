@@ -10,6 +10,7 @@ import {
   type DocChange,
   type ServerEvent,
   type Snapshot,
+  type TerminalEntry,
   type UsageInfo,
 } from "../shared/protocol.js";
 import { JsonFile } from "./store.js";
@@ -39,6 +40,7 @@ interface PersistedState {
   conversations: ConversationRecord[];
   docs: DocChange[];
   checks: CheckEntry[];
+  terminals?: TerminalEntry[];
 }
 
 /** Version 1 kept a single chat. */
@@ -80,15 +82,21 @@ export function migrateState(raw: PersistedState | PersistedV1, now = Date.now()
           },
         ]
       : [];
-    state = { version: 2, conversations, docs: v1.docs ?? [], checks: v1.checks ?? [] };
+    state = { version: 2, conversations, docs: v1.docs ?? [], checks: v1.checks ?? [], terminals: [] };
   }
   return {
     ...state,
     conversations: state.conversations.map((c) => ({ ...c, chat: c.chat.map(settle) })),
-    checks: state.checks.map((c) =>
-      c.status === "waiting" || c.status === "reviewing"
-        ? { ...c, status: "denied" as const, reason: `${c.reason} (server restarted)`, decidedAt: now, expiresAt: undefined }
-        : c,
+    checks: state.checks.map((c) => {
+      const settled =
+        c.status === "waiting" || c.status === "reviewing"
+          ? { ...c, status: "denied" as const, reason: `${c.reason} (server restarted)`, decidedAt: now, expiresAt: undefined }
+          : c;
+      // In-memory denied calls do not survive restart, so old cards cannot be overridden.
+      return settled.overridable ? { ...settled, overridable: undefined } : settled;
+    }),
+    terminals: (state.terminals ?? []).map((t) =>
+      t.status === "running" ? { ...t, status: "interrupted" as const, finishedAt: now } : t,
     ),
   };
 }
@@ -116,6 +124,7 @@ export class Hub {
   private readonly status = new Map<string, AgentStatus>();
   private docs: DocChange[];
   private checks: CheckEntry[];
+  private terminals: TerminalEntry[];
   private settings: AgentSettings;
   private readonly docTtlMs: number;
   private persistTimer: NodeJS.Timeout | null = null;
@@ -130,6 +139,7 @@ export class Hub {
         conversations: [],
         docs: [],
         checks: [],
+        terminals: [],
       }),
       { compact: true },
     );
@@ -137,6 +147,7 @@ export class Hub {
     for (const c of state.conversations) this.conversations.set(c.id, c);
     this.docs = state.docs;
     this.checks = state.checks;
+    this.terminals = state.terminals ?? [];
     this.settings = settings;
     if (this.pruneExpiredDocs().length > 0) this.flush();
     if (this.docTtlMs > 0) {
@@ -156,7 +167,13 @@ export class Hub {
 
   snapshot(): Snapshot {
     this.pruneExpiredDocs();
-    return { conversations: [...this.conversations.values()].map((c) => this.info(c)), docs: this.docs, checks: this.checks, settings: this.settings };
+    return {
+      conversations: [...this.conversations.values()].map((c) => this.info(c)),
+      docs: this.docs,
+      checks: this.checks,
+      terminals: this.terminals,
+      settings: this.settings,
+    };
   }
 
   /* ---------- conversations ---------- */
@@ -216,6 +233,7 @@ export class Hub {
     if (!this.conversations.delete(id)) return false;
     this.status.delete(id);
     this.docs = this.docs.filter((d) => d.conversationId !== id);
+    this.terminals = this.terminals.filter((t) => t.conversationId !== id);
     this.emit({ type: "conversation.remove", id });
     return true;
   }
@@ -334,10 +352,46 @@ export class Hub {
     return paths;
   }
 
+  findCheck(id: string): CheckEntry | undefined {
+    return this.checks.find((c) => c.id === id);
+  }
+
   upsertCheck(entry: CheckEntry): void {
     const exists = this.checks.some((c) => c.id === entry.id);
     this.checks = exists ? this.checks.map((c) => (c.id === entry.id ? entry : c)) : [...this.checks, entry].slice(-LIMITS.maxChecks);
     this.emit({ type: "check.upsert", entry });
+  }
+
+  upsertTerminal(entry: TerminalEntry): void {
+    const exists = this.terminals.some((t) => t.id === entry.id);
+    this.terminals = exists
+      ? this.terminals.map((t) => (t.id === entry.id ? entry : t))
+      : [...this.terminals, entry].slice(-LIMITS.maxTerminals);
+    this.emit({ type: "terminal.upsert", entry });
+  }
+
+  closeTerminal(connection: string): boolean {
+    const next = this.terminals.filter((t) => t.connection !== connection);
+    if (next.length === this.terminals.length) return false;
+    this.terminals = next;
+    this.emit({ type: "terminal.remove", connection });
+    return true;
+  }
+
+  clearTerminals(): boolean {
+    if (this.terminals.length === 0) return false;
+    this.terminals = [];
+    this.emit({ type: "terminals.clear" });
+    return true;
+  }
+
+  interruptTerminals(conversationId: string): void {
+    const now = Date.now();
+    for (const t of this.terminals) {
+      if (t.conversationId === conversationId && t.status === "running") {
+        this.upsertTerminal({ ...t, status: "interrupted", finishedAt: now, durationMs: Math.max(0, now - t.startedAt) });
+      }
+    }
   }
 
   setSettings(settings: AgentSettings): void {
@@ -359,7 +413,7 @@ export class Hub {
   }
 
   private persistedState(): PersistedState {
-    return { version: 2, conversations: [...this.conversations.values()], docs: this.docs, checks: this.checks };
+    return { version: 2, conversations: [...this.conversations.values()], docs: this.docs, checks: this.checks, terminals: this.terminals };
   }
 
   private info(c: ConversationRecord): ConversationInfo {

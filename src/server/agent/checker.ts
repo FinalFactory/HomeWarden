@@ -21,6 +21,8 @@ export interface CheckerVerdict {
   /** Short headline (3-8 words) describing what the action actually does. */
   title?: string;
   reason: string;
+  /** True when the verdict came from an error, refusal, or parse failure (always fails closed to ask). */
+  failed?: boolean;
 }
 
 const VerdictSchema = z.object({
@@ -137,8 +139,8 @@ export class Checker {
       output_config: { effort: choice.effort, format: zodOutputFormat(VerdictSchema) },
       messages: [{ role: "user", content: userContent }],
     });
-    if (response.stop_reason === "refusal") return { decision: "ask", risk: "high", reason: "Checker declined to rate this action." };
-    if (!response.parsed_output) return { decision: "ask", risk: "medium", reason: "Checker returned no verdict." };
+    if (response.stop_reason === "refusal") return { decision: "ask", risk: "high", reason: "Checker declined to rate this action.", failed: true };
+    if (!response.parsed_output) return { decision: "ask", risk: "medium", reason: "Checker returned no verdict.", failed: true };
     return normalizeVerdict(response.parsed_output);
   }
 
@@ -150,11 +152,11 @@ export class Checker {
       output_config: { effort: choice.effort },
       messages: [{ role: "user", content: userContent }],
     });
-    if (response.stop_reason === "refusal") return { decision: "ask", risk: "high", reason: "Checker declined to rate this action." };
+    if (response.stop_reason === "refusal") return { decision: "ask", risk: "high", reason: "Checker declined to rate this action.", failed: true };
     const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const json = text.match(/\{[\s\S]*\}/)?.[0];
     const parsed = json ? TextVerdictSchema.safeParse(safeJson(json)) : null;
-    if (!parsed?.success) return { decision: "ask", risk: "medium", reason: "Checker returned an unreadable verdict." };
+    if (!parsed?.success) return { decision: "ask", risk: "medium", reason: "Checker returned an unreadable verdict.", failed: true };
     return normalizeVerdict(parsed.data);
   }
 }
@@ -176,5 +178,5 @@ function safeJson(text: string): unknown {
 /** Any checker failure sends the action to a human instead of letting it through. */
 function failClosed(err: unknown): CheckerVerdict {
   const msg = err instanceof Error ? err.message : String(err);
-  return { decision: "ask", risk: "medium", reason: `Checker unavailable (${msg.slice(0, 120)}); needs your decision.` };
+  return { decision: "ask", risk: "medium", reason: `Checker unavailable (${msg.slice(0, 120)}); needs your decision.`, failed: true };
 }

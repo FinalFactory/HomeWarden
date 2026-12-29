@@ -37,10 +37,12 @@ function reduce(state: LiveState | null, ev: Action): LiveState | null {
     case "conversation.remove": {
       const { [ev.id]: _gone, ...chats } = state.chats;
       const docs = state.docs.filter((d) => d.conversationId !== ev.id);
+      const terminals = state.terminals.filter((t) => t.conversationId !== ev.id);
       return {
         ...state,
         conversations: state.conversations.filter((c) => c.id !== ev.id),
         docs: docs.length === state.docs.length ? state.docs : docs,
+        terminals: terminals.length === state.terminals.length ? state.terminals : terminals,
         chats,
       };
     }
@@ -80,6 +82,21 @@ function reduce(state: LiveState | null, ev: Action): LiveState | null {
           : [...state.checks, ev.entry].slice(-LIMITS.maxChecks),
       };
     }
+    case "terminal.upsert": {
+      const exists = state.terminals.some((t) => t.id === ev.entry.id);
+      return {
+        ...state,
+        terminals: exists
+          ? state.terminals.map((t) => (t.id === ev.entry.id ? ev.entry : t))
+          : [...state.terminals, ev.entry].slice(-LIMITS.maxTerminals),
+      };
+    }
+    case "terminal.remove": {
+      const next = state.terminals.filter((t) => t.connection !== ev.connection);
+      return next.length === state.terminals.length ? state : { ...state, terminals: next };
+    }
+    case "terminals.clear":
+      return state.terminals.length === 0 ? state : { ...state, terminals: [] };
     case "settings":
       return { ...state, settings: ev.settings };
   }

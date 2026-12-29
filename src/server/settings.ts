@@ -1,14 +1,18 @@
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { EFFORTS, type AgentSettings } from "../shared/protocol.js";
+import { AUTO_APPROVE_LEVELS, EFFORTS, type AgentSettings } from "../shared/protocol.js";
 import { JsonFile } from "./store.js";
 
 /** Model IDs come from the gateway or the browser; keep them to plain identifier characters. */
 export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,99}$/;
 
 const ChoiceSchema = z.object({ model: z.string().regex(MODEL_ID), effort: z.enum(EFFORTS) });
-export const SettingsSchema = z.object({ worker: ChoiceSchema, checker: ChoiceSchema });
+export const SettingsSchema = z.object({
+  worker: ChoiceSchema,
+  checker: ChoiceSchema,
+  autoApprove: z.enum(AUTO_APPROVE_LEVELS).default("mid"),
+});
 
 type Listener = (settings: AgentSettings) => void;
 
@@ -32,6 +36,7 @@ export class SettingsStore {
     const merged = {
       worker: { ...this.defaults.worker, ...stored.worker },
       checker: { ...this.defaults.checker, ...stored.checker },
+      autoApprove: stored.autoApprove ?? this.defaults.autoApprove,
     };
     const parsed = SettingsSchema.safeParse(merged);
     return parsed.success ? parsed.data : this.defaults;

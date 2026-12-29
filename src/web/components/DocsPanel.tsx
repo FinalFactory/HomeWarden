@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { DocChange, DocSource } from "../../shared/protocol";
 import { timeAgo } from "./ChatSwitcher";
@@ -45,9 +45,10 @@ interface DocsPanelProps {
   docs: DocChange[];
   onClose: (path: string) => void;
   onClear: () => void;
+  headerLeft?: ReactNode;
 }
 
-export const DocsPanel = memo(function DocsPanel({ docs, onClose, onClear }: DocsPanelProps) {
+export const DocsPanel = memo(function DocsPanel({ docs, onClose, onClear, headerLeft }: DocsPanelProps) {
   const files = useMemo(() => groupByFile(docs), [docs]);
   const [follow, setFollow] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
@@ -111,7 +112,7 @@ export const DocsPanel = memo(function DocsPanel({ docs, onClose, onClear }: Doc
   return (
     <>
       <div className="panel-head">
-        <h2>Live documents</h2>
+        {headerLeft ?? <h2>Live documents</h2>}
         <div className="panel-tools">
           {hasFiles && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={handleClear} title="Clear all documents from this list">

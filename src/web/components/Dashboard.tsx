@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { ChatItem } from "../../shared/protocol";
+import type { AutoApproveLevel, ChatItem } from "../../shared/protocol";
 import { api } from "../api";
 import { toolLabel } from "../toolLabel";
 import { useLive } from "../useLive";
@@ -8,12 +8,14 @@ import { Logo } from "./Logo";
 import { ChatPanel } from "./ChatPanel";
 import { ChatSwitcher } from "./ChatSwitcher";
 import { DocsPanel } from "./DocsPanel";
+import { TerminalPanel } from "./TerminalPanel";
 import { CheckerPanel } from "./CheckerPanel";
 import { SecurityDialog } from "./SecurityDialog";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { StatusPill } from "./StatusPill";
 
 type Tab = "chat" | "docs" | "checker";
+type MidTab = "docs" | "terminal";
 
 const EMPTY_CHAT: ChatItem[] = [];
 
@@ -29,9 +31,12 @@ function readActive(): string | null {
 export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const { state, connection, send } = useLive(onSignedOut);
   const [tab, setTab] = useState<Tab>("chat");
+  const [midTab, setMidTab] = useState<MidTab>("docs");
   const [securityOpen, setSecurityOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [notify, setNotify] = useState(() => typeof Notification !== "undefined" && Notification.permission === "granted");
+  const settingsRef = useRef(state?.settings);
+  settingsRef.current = state?.settings;
 
   // ----- Chats -----
   // The shown chat; an id the server doesn't know yet is a new chat that starts with its first message.
@@ -113,6 +118,20 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const clearDocs = useCallback(() => {
     send({ type: "docs.clear" });
   }, [send]);
+  const closeTerminal = useCallback(
+    (connectionName: string) => {
+      send({ type: "terminal.close", connection: connectionName });
+    },
+    [send],
+  );
+  const clearTerminals = useCallback(() => {
+    send({ type: "terminals.clear" });
+  }, [send]);
+  const changeAutoApprove = useCallback((level: AutoApproveLevel) => {
+    const current = settingsRef.current;
+    if (!current || current.autoApprove === level) return;
+    void api.post("/api/settings", { ...current, autoApprove: level }).catch(() => undefined);
+  }, []);
 
   const prevTitlesRef = useRef<Record<string, string>>({});
   const chatTitles = useMemo(() => {
@@ -148,19 +167,52 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
 
   const waiting = useMemo(() => state?.checks.filter((c) => c.status === "waiting") ?? [], [state?.checks]);
   const docCount = state?.docs.length ?? 0;
+  const termCount = state?.terminals.length ?? 0;
+  const runningTerms = useMemo(() => state?.terminals.filter((t) => t.status === "running").length ?? 0, [state?.terminals]);
   const seenDocs = useRef(docCount);
   const [unseenDocs, setUnseenDocs] = useState(0);
+  const seenTerms = useRef(termCount);
+  const [unseenTerms, setUnseenTerms] = useState(0);
 
-  // Badge on the docs tab (mobile) when files change while another tab is open.
+  // Track unseen docs and terminal entries when viewing another tab.
   useEffect(() => {
-    if (tab === "docs") {
+    if (midTab === "docs") {
       seenDocs.current = docCount;
       setUnseenDocs(0);
     } else {
       seenDocs.current = Math.min(seenDocs.current, docCount);
       setUnseenDocs(docCount - seenDocs.current);
     }
-  }, [docCount, tab]);
+  }, [docCount, midTab]);
+
+  useEffect(() => {
+    if (midTab === "terminal") {
+      seenTerms.current = termCount;
+      setUnseenTerms(0);
+    } else {
+      seenTerms.current = Math.min(seenTerms.current, termCount);
+      setUnseenTerms(termCount - seenTerms.current);
+    }
+  }, [termCount, midTab]);
+
+  const midHeader = useMemo(
+    () => (
+      <div className="segmented mid-tabs" role="tablist" aria-label="Workspace view">
+        <button type="button" role="tab" aria-selected={midTab === "docs"} className={midTab === "docs" ? "active" : ""} onClick={() => setMidTab("docs")}>
+          Documents
+          {unseenDocs > 0 && midTab !== "docs" && <span className="mid-badge">{unseenDocs}</span>}
+          {midTab === "docs" && <motion.i layoutId="mid-seg" className="seg-bg" />}
+        </button>
+        <button type="button" role="tab" aria-selected={midTab === "terminal"} className={midTab === "terminal" ? "active" : ""} onClick={() => setMidTab("terminal")}>
+          {runningTerms > 0 && <span className="term-running-dot" aria-label="running" />}
+          Terminal
+          {unseenTerms > 0 && midTab !== "terminal" && <span className="mid-badge">{unseenTerms}</span>}
+          {midTab === "terminal" && <motion.i layoutId="mid-seg" className="seg-bg" />}
+        </button>
+      </div>
+    ),
+    [midTab, unseenDocs, unseenTerms, runningTerms],
+  );
 
   // Title badge + optional desktop notification for pending approvals.
   const notified = useRef(new Set<string>());
@@ -251,17 +303,41 @@ export function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
             switcher={switcher}
           />
         </section>
-        <section className="panel panel-docs" aria-label="Live documents">
-          <DocsPanel docs={state.docs} onClose={closeDoc} onClear={clearDocs} />
+        <section className="panel panel-docs" aria-label={midTab === "docs" ? "Live documents" : "SSH & shell terminal"}>
+          {midTab === "docs" ? (
+            <DocsPanel docs={state.docs} onClose={closeDoc} onClear={clearDocs} headerLeft={midHeader} />
+          ) : (
+            <TerminalPanel
+              terminals={state.terminals}
+              onClose={closeTerminal}
+              onClear={clearTerminals}
+              chatTitles={chatTitles}
+              onOpenChat={openChat}
+              headerLeft={midHeader}
+            />
+          )}
         </section>
         <section className="panel panel-checker" aria-label="Checker">
-          <CheckerPanel checks={state.checks} send={send} chatTitles={chatTitles} onOpenChat={openChat} />
+          <CheckerPanel
+            checks={state.checks}
+            send={send}
+            autoApprove={state.settings.autoApprove}
+            onAutoApprove={changeAutoApprove}
+            chatTitles={chatTitles}
+            onOpenChat={openChat}
+          />
         </section>
       </main>
 
       <nav className="tabbar" aria-label="Panels">
         <TabButton active={tab === "chat"} onClick={() => setTab("chat")} label="Chat" icon={<ChatIcon />} />
-        <TabButton active={tab === "docs"} onClick={() => setTab("docs")} label="Documents" icon={<DocIcon />} badge={unseenDocs} />
+        <TabButton
+          active={tab === "docs"}
+          onClick={() => setTab("docs")}
+          label={midTab === "terminal" ? "Terminal" : "Documents"}
+          icon={<DocIcon />}
+          badge={unseenDocs + unseenTerms + runningTerms}
+        />
         <TabButton active={tab === "checker"} onClick={() => setTab("checker")} label="Checker" icon={<ShieldIcon />} badge={waiting.length} urgent />
       </nav>
 

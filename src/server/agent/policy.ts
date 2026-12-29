@@ -18,11 +18,17 @@ export type PolicyVerdict = "deny" | "ask" | "review" | "allow";
 export interface PolicyDecision {
   verdict: PolicyVerdict;
   reason: string;
+  /** For "deny": false when a core security invariant (Anthropic credentials, sealed files) cannot be overridden. Defaults to true. */
+  overridable?: boolean;
+  /** For "ask": true when secret protection must always ask the owner even at Auto-approve High. */
+  secretGuard?: boolean;
 }
 
 export interface PolicyContext {
   /** Directories the agent must never read or write (data dir, app dir, Claude config, env dir). */
   protectedDirs: string[];
+  /** Subset of protectedDirs holding credentials/auth that cannot be overridden even once (e.g. /etc/homewarden, claudeConfigDir). */
+  hardProtectedDirs?: string[];
   /** The service user's home; dotfiles there run code outside any review. */
   homeDir?: string;
   /** Files holding a secret the agent placed (local or on a host); it may not read or change them. */
@@ -69,7 +75,7 @@ const PERSISTENCE_PATHS: RegExp[] = [
 /** Credential names: searching for them is never routine. */
 const CREDENTIAL_NAMES = /ANTHROPIC_|CLAUDE_CODE_OAUTH/i;
 
-const BASH_DENY: Array<[RegExp, string]> = [
+const BASH_DENY: Array<[RegExp, string, boolean?]> = [
   [/\brm\s+(-[a-z]*r[a-z]*f?|-[a-z]*f[a-z]*r|--recursive)[^|;&]*\s(\/|\/\*|~|\$HOME)(\s|$)/i, "Recursive delete of / or the home directory."],
   [/\bmkfs(\.\w+)?\b/i, "Creating a filesystem destroys data."],
   [/\bdd\b[^|;&]*\bof=\/dev\/(sd|nvme|vd|hd|mmcblk|disk)/i, "Writing raw data to a disk device."],
@@ -78,7 +84,7 @@ const BASH_DENY: Array<[RegExp, string]> = [
   [/\bchmod\s+(-R\s+)?[0-7]*777\s+\/(\s|$)/i, "World-writable root filesystem."],
   [/\b(printenv|env)\s*($|[|;&>])/i, "Dumping the environment can leak credentials."],
   [/\bset\s*($|[|;&>])/i, "Dumping shell variables can leak credentials."],
-  [/\$\{?(ANTHROPIC_|CLAUDE_CODE_OAUTH)/i, "Reading Anthropic credentials."],
+  [/\$\{?(ANTHROPIC_|CLAUDE_CODE_OAUTH)/i, "Reading Anthropic credentials.", false],
   [/\bexport\s+-p\b/i, "Dumping exported variables can leak credentials."],
   [/\bhomewarden-update\b/i, "Triggering HomeWarden self-updates is reserved for the owner in Settings."],
 ];
@@ -112,9 +118,9 @@ function normalizeDir(d: string): string {
   return path.posix.normalize(d.replace(/\\/g, "/")).replace(/\/+$/, "");
 }
 
-function touchesProtectedDir(text: string, ctx: PolicyContext): string | null {
+function touchesDir(text: string, dirs: readonly string[]): string | null {
   const normalized = text.replace(/\\/g, "/");
-  for (const dir of ctx.protectedDirs) {
+  for (const dir of dirs) {
     const d = normalizeDir(dir);
     if (d && normalized.includes(d)) return dir;
   }
@@ -193,16 +199,17 @@ export function evaluatePolicy(toolName: string, input: Record<string, unknown>,
     const target = typeof input.path === "string" ? input.path : "";
     // Also on hosts: a host entry can point back at this machine.
     if (ctx.protectedDirs.some((d) => pathIsInside(target, d))) {
-      return { verdict: "deny", reason: "Path is inside HomeWarden's own data, install or config directory." };
+      return { verdict: "deny", reason: "Path is inside HomeWarden's own data, install or config directory.", overridable: false };
     }
     // The owner has to see everything that is written next to the secret.
     if (typeof input.content === "string" && input.content.length > MAX_PLACE_CONTENT) {
       return {
         verdict: "deny",
         reason: `content is longer than ${MAX_PLACE_CONTENT} characters, more than the approval card shows. Write the file with the placeholder in it first, then call place_secret without content.`,
+        overridable: false,
       };
     }
-    return { verdict: "ask", reason: "Writes a secret into a file." };
+    return { verdict: "ask", reason: "Writes a secret into a file.", secretGuard: true };
   }
   // Host notes are HomeWarden's own records: no file, no host and no command is touched. Writes
   // are audited, shown in Live documents and visible to the owner, who can edit them back.
@@ -215,25 +222,32 @@ export function evaluatePolicy(toolName: string, input: Record<string, unknown>,
   const patterns = stringFields(input, ...PATTERN_FIELDS);
   // Checked as written and normalized, so /proc/./self/environ reads like /proc/self/environ.
   const pathForms = paths.flatMap((p) => [p, absolute(p)]);
+  const hardDirs = ctx.hardProtectedDirs ?? [];
 
   if (paths.some((p) => ctx.protectedDirs.some((d) => pathIsInside(p, d)))) {
-    return { verdict: "deny", reason: "Path is inside HomeWarden's own data, install or config directory." };
+    const isHard = paths.some((p) => hardDirs.some((d) => pathIsInside(p, d)));
+    return { verdict: "deny", reason: "Path is inside HomeWarden's own data, install or config directory.", overridable: !isHard };
   }
-  const protectedHit = touchesProtectedDir(allText, ctx) ?? touchesProtectedDir(pathForms.join("\n"), ctx);
+  const protectedHit = touchesDir(allText, ctx.protectedDirs) ?? touchesDir(pathForms.join("\n"), ctx.protectedDirs);
   if (protectedHit) {
-    return { verdict: "deny", reason: `References HomeWarden's protected directory ${protectedHit}.` };
+    const isHard = Boolean(touchesDir(allText, hardDirs) ?? touchesDir(pathForms.join("\n"), hardDirs));
+    return { verdict: "deny", reason: `References HomeWarden's protected directory ${protectedHit}.`, overridable: !isHard };
   }
 
   // A sealed path counts wherever it appears: in a path field (normalized) or in any text,
   // such as a command run on the host that holds it.
   const sealed = (ctx.sealedPaths ?? []).filter(Boolean);
   if (sealed.some((p) => paths.some((f) => absolute(f) === absolute(p)) || allText.includes(JSON.stringify(p).slice(1, -1)))) {
-    return { verdict: "deny", reason: "That file holds a secret HomeWarden placed; the agent may not read or change it. The owner can unseal it in Settings → Secrets." };
+    return {
+      verdict: "deny",
+      reason: "That file holds a secret HomeWarden placed; the agent may not read or change it. The owner can unseal it in Settings → Secrets.",
+      overridable: false,
+    };
   }
   // A folder that holds a sealed file reaches it without naming it: grep -r, cd + cat, globs.
   const reached = sealedReachedBy(toolName, input, paths, allText, sealed, ctx.workDir);
   if (reached) {
-    return { verdict: "ask", reason: `Reaches the folder of ${reached}, a file that holds a secret (sealed).` };
+    return { verdict: "ask", reason: `Reaches the folder of ${reached}, a file that holds a secret (sealed).`, secretGuard: true };
   }
 
   if (pathForms.some(isSecretPath)) {
@@ -251,7 +265,9 @@ export function evaluatePolicy(toolName: string, input: Record<string, unknown>,
     if (isSecretPath(command)) {
       return { verdict: "deny", reason: "Command touches a secret file (keys, .env, secrets.yaml, credentials)." };
     }
-    for (const [re, reason] of BASH_DENY) if (re.test(command)) return { verdict: "deny", reason };
+    for (const [re, reason, overridable] of BASH_DENY) {
+      if (re.test(command)) return overridable === false ? { verdict: "deny", reason, overridable: false } : { verdict: "deny", reason };
+    }
     for (const [re, reason] of BASH_ASK) if (re.test(command)) return { verdict: "ask", reason };
     return { verdict: "review", reason: "Shell command." };
   }

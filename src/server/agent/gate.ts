@@ -1,15 +1,52 @@
 import crypto from "node:crypto";
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { LIMITS, type AgentQuestion, type ChatItem, type CheckEntry, type QuestionState } from "../../shared/protocol.js";
+import {
+  LIMITS,
+  type AgentQuestion,
+  type AutoApproveLevel,
+  type ChatItem,
+  type CheckEntry,
+  type CheckStage,
+  type QuestionState,
+} from "../../shared/protocol.js";
 import type { Hub } from "../hub.js";
 import type { JsonLines } from "../store.js";
 import type { Checker } from "./checker.js";
 import { evaluatePolicy, summarizeTool, toolDetail, type PolicyContext } from "./policy.js";
 
+const OVERRIDE_TTL_MS = 10 * 60_000;
+
 interface PendingApproval {
   conversationId: string;
   resolve: (decision: "allow" | "deny") => void;
+}
+
+interface DeniedCall {
+  conversationId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  summary: string;
+  stage: CheckStage;
+  reason: string;
+}
+
+interface PendingOverride {
+  conversationId: string;
+  reason: string;
+  expiresAt: number;
+}
+
+export interface GateOptions {
+  /** Returns the current checker auto-approve level (defaults to "mid"). */
+  getAutoApprove?: () => AutoApproveLevel;
+}
+
+export interface OverrideGranted {
+  conversationId: string;
+  toolName: string;
+  summary: string;
+  reason: string;
 }
 
 /** The agent's built-in tool for multiple-choice questions to the user. */
@@ -50,6 +87,10 @@ export class Gate {
   private readonly pending = new Map<string, PendingApproval>();
   /** Open question cards by chat item id. */
   private readonly questions = new Map<string, PendingQuestion>();
+  /** Denied calls from this process run that the owner may allow once via press-and-hold override. */
+  private readonly deniedCalls = new Map<string, DeniedCall>();
+  /** One-time exact-call overrides granted by the owner, keyed by conversation + tool + canonical input. */
+  private readonly overrides = new Map<string, PendingOverride>();
 
   constructor(
     private readonly hub: Hub,
@@ -57,6 +98,7 @@ export class Gate {
     private readonly audit: JsonLines,
     private readonly policyCtx: PolicyContext,
     private readonly approvalTimeoutMs: number,
+    private readonly options: GateOptions = {},
   ) {}
 
   /**
@@ -67,16 +109,34 @@ export class Gate {
    * which `decide()` would allow too).
    */
   preToolUse(conversationId: string, toolName: string, input: Record<string, unknown>, toolUseId: string): { decision: "deny" | "ask"; reason: string } | null {
+    if (this.hasOverride(conversationId, toolName, input)) {
+      return { decision: "ask", reason: "Owner granted a one-time override." };
+    }
     const d = evaluatePolicy(toolName, input, this.policyCtx);
     if (d.verdict === "allow" && toolName !== ASK_TOOL) return null;
     if (d.verdict === "deny") {
-      this.finish(this.newEntry(conversationId, toolName, input, toolUseId, d.reason), "denied", d.reason, "high");
-      return { decision: "deny", reason: d.reason };
+      const overridable = d.overridable !== false;
+      const entry = this.newEntry(conversationId, toolName, input, toolUseId, d.reason, overridable);
+      if (overridable) {
+        this.rememberDenied(entry.id, { conversationId, toolName, input, summary: entry.summary, stage: "policy", reason: d.reason });
+      }
+      this.finish(entry, "denied", d.reason, "high");
+      return {
+        decision: "deny",
+        reason: overridable ? `${d.reason} The owner can allow this exact call once in the Checker panel.` : d.reason,
+      };
     }
     return { decision: "ask", reason: `HomeWarden reviews this call: ${d.reason}` };
   }
 
-  private newEntry(conversationId: string, toolName: string, input: Record<string, unknown>, toolUseId: string, reason: string): CheckEntry {
+  private newEntry(
+    conversationId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    toolUseId: string,
+    reason: string,
+    overridable?: boolean,
+  ): CheckEntry {
     return {
       id: crypto.randomUUID(),
       conversationId,
@@ -88,6 +148,7 @@ export class Gate {
       status: "reviewing",
       reason,
       time: Date.now(),
+      ...(overridable ? { overridable: true } : {}),
     };
   }
 
@@ -101,6 +162,18 @@ export class Gate {
     // A question is not an action: it goes straight to the owner, who answers it.
     if (toolName === ASK_TOOL) return this.askOwner(conversationId, input, signal);
 
+    // One-time owner override for an exact previously blocked call.
+    const override = this.takeOverride(conversationId, toolName, input);
+    if (override) {
+      const entry: CheckEntry = {
+        ...this.newEntry(conversationId, toolName, input, toolUseId, override.reason),
+        stage: "human",
+        risk: "high",
+        title: "Owner override (one-time)",
+      };
+      return this.finish(entry, "allowed", `Allowed once by you (overrode: ${override.reason})`, "high");
+    }
+
     const policy = evaluatePolicy(toolName, input, this.policyCtx);
     if (policy.verdict === "allow") {
       // Not shown in the checker panel (too frequent), but on record.
@@ -111,15 +184,27 @@ export class Gate {
     const entry = this.newEntry(conversationId, toolName, input, toolUseId, policy.reason);
 
     if (policy.verdict === "deny") {
-      return this.finish(entry, "denied", policy.reason, "high");
+      const overridable = policy.overridable !== false;
+      const deniedEntry: CheckEntry = overridable ? { ...entry, overridable: true } : entry;
+      if (overridable) {
+        this.rememberDenied(entry.id, { conversationId, toolName, input, summary: entry.summary, stage: "policy", reason: policy.reason });
+      }
+      return this.finish(
+        deniedEntry,
+        "denied",
+        policy.reason,
+        "high",
+        overridable
+          ? `Blocked by HomeWarden (policy): ${policy.reason} Do not try to work around this; explain to the owner what you wanted to do. The owner can allow this exact call once in the Checker panel.`
+          : undefined,
+      );
     }
 
     const mustAsk = policy.verdict === "ask";
     const ruleTitle = mustAsk ? policy.reason.replace(/\.+$/, "") : undefined;
 
-    // Always run the independent checker, even for policy "ask" rules: it can never downgrade a
-    // rule's "ask" to "allow", but it can block outright attacks and write a specific title and
-    // explanation of what the action actually does (read-only vs temporary vs permanent).
+    // Always run the independent checker, even for policy "ask" rules: it can block outright
+    // attacks and write a specific title and explanation of what the action actually does.
     this.hub.upsertCheck({
       ...entry,
       stage: "checker",
@@ -134,16 +219,110 @@ export class Gate {
     const risk = mustAsk && !verdict.title?.trim() ? "high" : verdict.risk;
     const checked: CheckEntry = { ...entry, stage: "checker", risk, title };
     if (verdict.decision === "deny") {
-      return this.finish(checked, "denied", verdict.reason, mustAsk ? "high" : verdict.risk);
+      this.rememberDenied(checked.id, { conversationId, toolName, input, summary: checked.summary, stage: "checker", reason: verdict.reason });
+      return this.finish(
+        { ...checked, overridable: true },
+        "denied",
+        verdict.reason,
+        mustAsk ? "high" : verdict.risk,
+        `Blocked by HomeWarden (checker): ${verdict.reason} Do not try to work around this; explain to the owner what you wanted to do. The owner can allow this exact call once in the Checker panel.`,
+      );
     }
+
+    const autoApprove = this.options.getAutoApprove?.() ?? "mid";
+    // Secret guards (place_secret, sealed folder access) and checker errors/refusals always fail closed to human approval.
+    const alwaysAsk = Boolean(policy.secretGuard) || Boolean(verdict.failed);
+    const autoAllowed =
+      !alwaysAsk &&
+      ((autoApprove === "low" && !mustAsk && verdict.decision === "allow" && verdict.risk === "low") ||
+        (autoApprove === "mid" && !mustAsk && verdict.decision === "allow" && (verdict.risk === "low" || verdict.risk === "medium")) ||
+        (autoApprove === "high" && (verdict.decision === "allow" || verdict.decision === "ask")));
+
+    if (autoAllowed) {
+      const reason =
+        mustAsk || verdict.decision === "ask"
+          ? `${verdict.reason} (Auto-approved at High level.)`
+          : verdict.reason;
+      return this.finish(checked, "allowed", reason, risk);
+    }
+
     if (mustAsk) {
       const reason = verdict.decision === "allow" ? `${verdict.reason} Rule requires your approval: ${policy.reason}` : verdict.reason;
       return this.askHuman(checked, reason, signal);
     }
     if (verdict.decision === "allow") {
-      return this.finish(checked, "allowed", verdict.reason, verdict.risk);
+      const suffix =
+        autoApprove === "none"
+          ? "Auto-approve is set to None."
+          : `Risk (${verdict.risk}) exceeds Auto-approve (${autoApprove}).`;
+      return this.askHuman(checked, `${verdict.reason} ${suffix}`, signal);
     }
     return this.askHuman(checked, verdict.reason, signal);
+  }
+
+  /**
+   * Grants a one-time exact-call override for a previously denied check entry from this server run.
+   * Returns details for auditing and nudging the agent to retry, or null if unknown/already used.
+   */
+  overrideDenied(id: string): OverrideGranted | null {
+    const denied = this.deniedCalls.get(id);
+    if (!denied) return null;
+    this.deniedCalls.delete(id);
+    const sig = callSignature(denied.conversationId, denied.toolName, denied.input);
+    this.overrides.set(sig, {
+      conversationId: denied.conversationId,
+      reason: denied.reason,
+      expiresAt: Date.now() + OVERRIDE_TTL_MS,
+    });
+    const existing = this.hub.findCheck(id);
+    if (existing) {
+      this.hub.upsertCheck({ ...existing, overridable: false, overridden: true });
+    }
+    return {
+      conversationId: denied.conversationId,
+      toolName: denied.toolName,
+      summary: denied.summary,
+      reason: denied.reason,
+    };
+  }
+
+  /** Drops stored denied-call and override state for a deleted chat. */
+  clearConversation(conversationId: string): void {
+    for (const [id, d] of this.deniedCalls) {
+      if (d.conversationId === conversationId) this.deniedCalls.delete(id);
+    }
+    for (const [k, o] of this.overrides) {
+      if (o.conversationId === conversationId) this.overrides.delete(k);
+    }
+  }
+
+  private rememberDenied(id: string, call: DeniedCall): void {
+    this.deniedCalls.set(id, call);
+    while (this.deniedCalls.size > LIMITS.maxChecks) {
+      const oldest = this.deniedCalls.keys().next().value;
+      if (oldest === undefined) break;
+      this.deniedCalls.delete(oldest);
+    }
+  }
+
+  private hasOverride(conversationId: string, toolName: string, input: Record<string, unknown>): boolean {
+    const sig = callSignature(conversationId, toolName, input);
+    const ov = this.overrides.get(sig);
+    if (!ov) return false;
+    if (ov.expiresAt <= Date.now()) {
+      this.overrides.delete(sig);
+      return false;
+    }
+    return true;
+  }
+
+  private takeOverride(conversationId: string, toolName: string, input: Record<string, unknown>): PendingOverride | null {
+    const sig = callSignature(conversationId, toolName, input);
+    const ov = this.overrides.get(sig);
+    if (!ov) return null;
+    this.overrides.delete(sig);
+    if (ov.expiresAt <= Date.now()) return null;
+    return ov;
   }
 
   /** Called when the owner taps approve or deny on the dashboard. */
@@ -331,4 +510,24 @@ export class Gate {
       message: messageToAgent ?? `Blocked by HomeWarden (${entry.stage}): ${reason} Do not try to work around this; explain to the owner what you wanted to do.`,
     };
   }
+}
+
+/** Deterministic key for one exact tool call in one conversation. Ignores Bash `description`. */
+function callSignature(conversationId: string, toolName: string, input: Record<string, unknown>): string {
+  const normalized =
+    toolName === "Bash" && typeof input.command === "string"
+      ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== "description"))
+      : input;
+  return `${conversationId}\0${toolName}\0${stableJson(normalized)}`;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }

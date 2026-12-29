@@ -122,6 +122,34 @@ export interface CheckEntry {
   decidedAt?: number;
   /** Deadline for a human decision (epoch ms) while status is "waiting". */
   expiresAt?: number;
+  /** True when the owner may press-and-hold to override this blocked call once (current run only). */
+  overridable?: boolean;
+  /** True after the owner granted a one-time override for this denied call. */
+  overridden?: boolean;
+}
+
+export type TerminalStatus = "running" | "done" | "error" | "interrupted";
+
+export interface TerminalEntry {
+  id: string;
+  /** Chat whose agent ran the command. */
+  conversationId: string;
+  toolUseId: string;
+  /** Connection tab: SSH host alias (e.g. "pve1"), "user@host", or "local". */
+  connection: string;
+  /** Exact Bash command input proposed by the agent. */
+  command: string;
+  /** Unwrapped remote command when the call was a single `ssh <host> '<cmd>'`. */
+  remoteCommand?: string;
+  /** Captured stdout (redacted of held secrets, capped). */
+  stdout: string;
+  /** Captured stderr (redacted of held secrets, capped). */
+  stderr: string;
+  status: TerminalStatus;
+  exitCode?: number;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
 }
 
 export interface UsageInfo {
@@ -132,15 +160,20 @@ export interface UsageInfo {
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+/** How much the checker may auto-approve without asking the owner. */
+export const AUTO_APPROVE_LEVELS = ["none", "low", "mid", "high"] as const;
+export type AutoApproveLevel = (typeof AUTO_APPROVE_LEVELS)[number];
+
 export interface AgentChoice {
   model: string;
   effort: Effort;
 }
 
-/** Model and effort for the chat agent (worker) and the checker; editable in the dashboard. */
+/** Model, effort, and checker auto-approve level; editable in the dashboard. */
 export interface AgentSettings {
   worker: AgentChoice;
   checker: AgentChoice;
+  autoApprove: AutoApproveLevel;
 }
 
 /** One chat: its own agent session, history, status and cost. */
@@ -161,6 +194,7 @@ export interface Snapshot {
   conversations: ConversationInfo[];
   docs: DocChange[];
   checks: CheckEntry[];
+  terminals: TerminalEntry[];
   settings: AgentSettings;
 }
 
@@ -322,6 +356,9 @@ export type ServerEvent =
   | { type: "doc.remove"; paths: string[] }
   | { type: "docs.clear" }
   | { type: "check.upsert"; entry: CheckEntry }
+  | { type: "terminal.upsert"; entry: TerminalEntry }
+  | { type: "terminal.remove"; connection: string }
+  | { type: "terminals.clear" }
   | { type: "settings"; settings: AgentSettings };
 
 /** Conversation ids are UUIDs chosen by the client, so a new chat exists from its first message. */
@@ -331,6 +368,8 @@ export type ClientEvent =
   | { type: "conversation.rename"; id: string; title: string }
   | { type: "conversation.delete"; id: string }
   | { type: "approval"; id: string; decision: "allow" | "deny" }
+  /** Grant a one-time override for a previously blocked (denied) check entry and ask the agent to retry it. */
+  | { type: "approval.override"; id: string }
   /** Answers to a question card (chat item id); null skips the questions. */
   | { type: "question.answer"; conversationId: string; id: string; answers: Record<string, string> | null }
   | { type: "agent.interrupt"; conversationId: string }
@@ -339,7 +378,9 @@ export type ClientEvent =
   /** Skip a request card, or forget a held secret now. */
   | { type: "secret.skip" | "secret.forget"; conversationId: string; id: string }
   | { type: "doc.close"; path: string }
-  | { type: "docs.clear" };
+  | { type: "docs.clear" }
+  | { type: "terminal.close"; connection: string }
+  | { type: "terminals.clear" };
 
 /** Limits shared by both sides so validation matches the UI. */
 export const LIMITS = {
@@ -359,6 +400,9 @@ export const LIMITS = {
   maxChat: 500,
   maxChecks: 300,
   maxDocs: 100,
+  maxTerminals: 200,
+  terminalOutputChars: 64 * 1024,
+  connectionChars: 128,
   maxConversations: 100,
   pathChars: 1_024,
 } as const;

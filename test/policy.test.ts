@@ -152,6 +152,46 @@ describe("evaluatePolicy", () => {
     }
   });
 
+  it("marks overridable vs non-overridable denials and secret guards accurately", () => {
+    const withHard = {
+      protectedDirs: ["/var/lib/homewarden", "/opt/homewarden", "/etc/homewarden"],
+      hardProtectedDirs: ["/etc/homewarden"],
+      sealedPaths: ["/opt/app/.env"],
+      workDir: "/srv",
+    };
+    // Updating HomeWarden (normally denied) is overridable by the owner.
+    expect(evaluatePolicy("Bash", { command: "sudo /usr/local/bin/homewarden-update" }, withHard)).toMatchObject({
+      verdict: "deny",
+    });
+    expect(evaluatePolicy("Bash", { command: "sudo /usr/local/bin/homewarden-update" }, withHard).overridable).not.toBe(false);
+    expect(evaluatePolicy("Bash", { command: "git -C /opt/homewarden pull" }, withHard)).toMatchObject({
+      verdict: "deny",
+      overridable: true,
+    });
+    // Hard credential protections and sealed files are never overridable here.
+    expect(evaluatePolicy("Bash", { command: "echo $ANTHROPIC_AUTH_TOKEN" }, withHard)).toMatchObject({
+      verdict: "deny",
+      overridable: false,
+    });
+    expect(evaluatePolicy("Read", { file_path: "/etc/homewarden/homewarden.env" }, withHard)).toMatchObject({
+      verdict: "deny",
+      overridable: false,
+    });
+    expect(evaluatePolicy("Read", { file_path: "/opt/app/.env" }, withHard)).toMatchObject({
+      verdict: "deny",
+      overridable: false,
+    });
+    // Secret guards stay gated even at Auto-approve High.
+    expect(evaluatePolicy(PLACE_SECRET_TOOL, { secret: "k", path: "/opt/x/.env", content: "{{secret:k}}" }, withHard)).toMatchObject({
+      verdict: "ask",
+      secretGuard: true,
+    });
+    expect(evaluatePolicy("Grep", { pattern: "x", path: "/opt/app" }, withHard)).toMatchObject({
+      verdict: "ask",
+      secretGuard: true,
+    });
+  });
+
   it("requires a human when SSH host key checking is turned off", () => {
     for (const cmd of [
       "ssh -o StrictHostKeyChecking=no root@10.0.0.9 uptime",

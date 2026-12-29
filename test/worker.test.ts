@@ -54,6 +54,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 const settings: AgentSettings = {
   worker: { model: "claude-opus-5-5", effort: "high" },
   checker: { model: "claude-opus-5-5", effort: "medium" },
+  autoApprove: "mid",
 };
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -221,6 +222,44 @@ describe("Worker", () => {
         tool_response: { stdout: "a b", stderr: "" },
       });
       expect(clean).toEqual({});
+    });
+
+    it("captures Bash SSH output into terminal entries with secrets redacted", async () => {
+      const { hub, worker, secrets } = setup();
+      worker.send(A, "check pve1");
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      secrets.provide(A, "API_KEY", VALUE);
+
+      await hook(calls[0], "PostToolUse")({
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "tu-ssh-1",
+        tool_input: { command: "ssh pve1 'cat /tmp/out'" },
+        tool_response: { stdout: `ok ${VALUE}\n`, stderr: "", exitCode: 0 },
+        duration_ms: 420,
+      });
+
+      const entry = hub.snapshot().terminals.find((t) => t.toolUseId === "tu-ssh-1");
+      expect(entry).toMatchObject({
+        connection: "pve1",
+        command: "ssh pve1 'cat /tmp/out'",
+        remoteCommand: "cat /tmp/out",
+        status: "done",
+        exitCode: 0,
+        durationMs: 420,
+      });
+      expect(entry?.stdout).not.toContain(VALUE);
+      expect(entry?.stdout).toContain("[secret API_KEY hidden by HomeWarden]");
+    });
+
+    it("notifies the agent after an owner override without adding a fake owner message", async () => {
+      const { hub, worker } = setup();
+      worker.send(A, "update homewarden");
+      await vi.waitFor(() => expect(hub.statusOf(A)).toBe("idle"));
+      worker.notifyOverride(A, "Bash", "sudo /usr/local/bin/homewarden-update");
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
+      expect(calls[1].prompts[0]).toContain("one-time override");
+      expect(hub.ownerMessages(A)).toEqual(["update homewarden"]);
     });
 
     it("blocks a tool call that contains a held value and tells the owner", async () => {

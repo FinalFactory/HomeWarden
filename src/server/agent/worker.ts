@@ -8,7 +8,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { LIMITS, type AgentSettings, type ChatItem } from "../../shared/protocol.js";
+import { LIMITS, type AgentSettings, type ChatItem, type TerminalEntry } from "../../shared/protocol.js";
 import type { Config } from "../config.js";
 import { hostNoteTools, type HostNotes } from "../hostNotes.js";
 import type { Hosts } from "../hosts.js";
@@ -19,6 +19,7 @@ import type { DocTracker } from "./docs.js";
 import { ASK_TOOL, type Gate } from "./gate.js";
 import { summarizeTool, toolDetail } from "./policy.js";
 import { secretTools, type SecretVault } from "./secrets.js";
+import { capTerminalText, extractBashOutput, parseTerminalCommand } from "./terminal.js";
 import { REQUEST_SECRET_TOOL, TOOL_SERVER } from "./toolNames.js";
 import { homewardenServer } from "./tools.js";
 
@@ -148,6 +149,7 @@ interface Session {
  */
 export class Worker {
   private readonly sessions = new Map<string, Session>();
+  private readonly activeTerminals = new Map<string, TerminalEntry>();
   private readonly reaper: NodeJS.Timeout;
 
   constructor(
@@ -209,6 +211,28 @@ export class Worker {
     session.queue.push(prompt);
   }
 
+  /** Nudges the agent to retry a previously blocked call that the owner explicitly allowed once. */
+  notifyOverride(conversationId: string, toolName: string, summary: string): void {
+    if (!this.hub.has(conversationId)) return;
+    const lastActive = this.hub.get(conversationId)?.updatedAt ?? Date.now();
+    const session = this.sessions.get(conversationId) ?? this.start(conversationId, false, lastActive);
+    if (!session) {
+      this.hub.appendChat(
+        conversationId,
+        item(
+          "system",
+          `Override granted for ${toolName} (${summary}), valid for 10 minutes. All ${this.config.maxActiveChats} active chat slots are busy; send a message once a slot is free to run it.`,
+        ),
+      );
+      return;
+    }
+    session.lastActive = Date.now();
+    this.hub.setStatus(conversationId, "thinking");
+    const prompt = `[HomeWarden system note, not written by the owner: the owner explicitly granted a one-time override for your previously blocked ${toolName} call (${summary}). Run that exact call now with the identical parameters.]`;
+    if (!session.initialized) session.early.push(prompt);
+    session.queue.push(prompt);
+  }
+
   /** Applies a new model/effort to every running chat; new sessions read the store. */
   applySettings(settings: AgentSettings): void {
     for (const { q } of this.sessions.values()) {
@@ -224,6 +248,7 @@ export class Worker {
     if (!session) return;
     this.gate.cancelAll(conversationId);
     this.secrets.cancel(conversationId);
+    this.clearRunningTerminals(conversationId);
     try {
       await session.q.interrupt();
     } catch (err) {
@@ -235,6 +260,7 @@ export class Worker {
   remove(conversationId: string): void {
     const agentSessionId = this.hub.get(conversationId)?.agentSessionId ?? null;
     this.close(conversationId);
+    this.gate.clearConversation?.(conversationId);
     this.secrets.drop(conversationId);
     if (!this.hub.remove(conversationId)) return;
     if (agentSessionId) removeTranscript(this.config.claudeConfigDir, agentSessionId);
@@ -250,6 +276,7 @@ export class Worker {
   private close(conversationId: string): void {
     this.gate.cancelAll(conversationId);
     this.secrets.cancel(conversationId);
+    this.clearRunningTerminals(conversationId);
     const session = this.sessions.get(conversationId);
     if (!session) return;
     this.sessions.delete(conversationId);
@@ -257,6 +284,84 @@ export class Worker {
     session.abort.abort();
     this.finishStreaming(session);
     this.hub.setStatus(conversationId, "idle");
+  }
+
+  private clearRunningTerminals(conversationId: string): void {
+    for (const [toolUseId, entry] of this.activeTerminals) {
+      if (entry.conversationId === conversationId) this.activeTerminals.delete(toolUseId);
+    }
+    this.hub.interruptTerminals(conversationId);
+  }
+
+  private knownHostNames(): string[] {
+    return typeof this.hosts.list === "function" ? this.hosts.list().map((h) => h.name) : [];
+  }
+
+  private startTerminal(conversationId: string, toolUseId: string, input: Record<string, unknown>): TerminalEntry | null {
+    const rawCommand = typeof input.command === "string" ? input.command : "";
+    if (!rawCommand.trim()) return null;
+    const command = this.secrets.redact(rawCommand).value;
+    const parsed = parseTerminalCommand(command, this.knownHostNames());
+    const entry: TerminalEntry = {
+      id: crypto.randomUUID(),
+      conversationId,
+      toolUseId,
+      connection: parsed.connection,
+      command,
+      ...(parsed.remoteCommand ? { remoteCommand: parsed.remoteCommand } : {}),
+      stdout: "",
+      stderr: "",
+      status: "running",
+      startedAt: Date.now(),
+    };
+    this.activeTerminals.set(toolUseId, entry);
+    this.hub.upsertTerminal(entry);
+    return entry;
+  }
+
+  private finishTerminal(
+    conversationId: string,
+    toolUseId: string,
+    input: Record<string, unknown>,
+    redactedResponse: unknown,
+    durationMs?: number,
+  ): void {
+    const existing = this.activeTerminals.get(toolUseId) ?? this.startTerminal(conversationId, toolUseId, input);
+    this.activeTerminals.delete(toolUseId);
+    if (!existing) return;
+    const out = extractBashOutput(redactedResponse);
+    const finishedAt = Date.now();
+    const status = out.interrupted ? "interrupted" : out.exitCode !== undefined && out.exitCode !== 0 ? "error" : "done";
+    this.hub.upsertTerminal({
+      ...existing,
+      stdout: out.stdout,
+      stderr: out.stderr,
+      ...(out.exitCode !== undefined ? { exitCode: out.exitCode } : {}),
+      status,
+      finishedAt,
+      durationMs: durationMs ?? Math.max(0, finishedAt - existing.startedAt),
+    });
+  }
+
+  private failTerminal(
+    conversationId: string,
+    toolUseId: string,
+    input: Record<string, unknown>,
+    redactedError: string,
+    interrupted: boolean,
+    durationMs?: number,
+  ): void {
+    const existing = this.activeTerminals.get(toolUseId) ?? this.startTerminal(conversationId, toolUseId, input);
+    this.activeTerminals.delete(toolUseId);
+    if (!existing) return;
+    const finishedAt = Date.now();
+    this.hub.upsertTerminal({
+      ...existing,
+      stderr: capTerminalText(redactedError),
+      status: interrupted ? "interrupted" : "error",
+      finishedAt,
+      durationMs: durationMs ?? Math.max(0, finishedAt - existing.startedAt),
+    });
   }
 
   private reapIdle(): void {
@@ -318,15 +423,32 @@ export class Worker {
 
     const postToolUse: HookCallback = async (input) => {
       if (input.hook_event_name !== "PostToolUse") return {};
+      const toolInput = asRecord(input.tool_input);
       if (FILE_WRITE_TOOLS.has(input.tool_name)) {
-        await this.docs.observe(filePathOf(asRecord(input.tool_input)), "tool", input.tool_name, conversationId);
+        await this.docs.observe(filePathOf(toolInput), "tool", input.tool_name, conversationId);
       }
-      // A held value in the output is replaced before the model reads it.
+      // A held value in the output is replaced before the model or the Terminal panel reads it.
       const hidden = this.secrets.redact(input.tool_response);
+      if (input.tool_name === "Bash") {
+        this.finishTerminal(conversationId, input.tool_use_id, toolInput, hidden.value, input.duration_ms);
+      }
       if (hidden.names.length === 0) return {};
       this.secrets.noteRedaction(hidden.names);
       this.audit.append({ event: "secret.redacted", conversation: conversationId, names: hidden.names, tool: input.tool_name });
       return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: hidden.value } };
+    };
+
+    const postToolUseFailure: HookCallback = async (input) => {
+      if (input.hook_event_name !== "PostToolUseFailure") return {};
+      if (input.tool_name === "Bash") {
+        const hidden = this.secrets.redact(input.error);
+        if (hidden.names.length > 0) {
+          this.secrets.noteRedaction(hidden.names);
+          this.audit.append({ event: "secret.redacted", conversation: conversationId, names: hidden.names, tool: input.tool_name });
+        }
+        this.failTerminal(conversationId, input.tool_use_id, asRecord(input.tool_input), hidden.value, Boolean(input.is_interrupt), input.duration_ms);
+      }
+      return {};
     };
 
     const previous = forceFresh ? null : (this.hub.get(conversationId)?.agentSessionId ?? null);
@@ -356,7 +478,13 @@ export class Worker {
         systemPrompt: { type: "preset", preset: "claude_code", append: `${HOMELAB_PROMPT}\n\n${this.hosts.prompt()}` },
         includePartialMessages: true,
         abortController: abort,
-        canUseTool: (toolName, input, opts) => this.gate.decide(conversationId, toolName, input, opts.toolUseID, opts.signal),
+        canUseTool: async (toolName, input, opts) => {
+          const res = await this.gate.decide(conversationId, toolName, input, opts.toolUseID, opts.signal);
+          if (res.behavior === "allow" && toolName === "Bash") {
+            this.startTerminal(conversationId, opts.toolUseID, input);
+          }
+          return res;
+        },
         // Secrets and host notes, gated like every other tool.
         mcpServers: {
           [TOOL_SERVER]: homewardenServer([...secretTools(this.secrets, conversationId), ...hostNoteTools(this.notes, conversationId)]),
@@ -364,6 +492,7 @@ export class Worker {
         hooks: {
           PreToolUse: [{ hooks: [preToolUse] }],
           PostToolUse: [{ hooks: [postToolUse] }],
+          PostToolUseFailure: [{ hooks: [postToolUseFailure] }],
         },
         env: {
           ...process.env,

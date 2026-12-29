@@ -11,6 +11,7 @@ import type { AgentSettings, ChatItem } from "../src/shared/protocol.js";
 const settings: AgentSettings = {
   worker: { model: "claude-opus-5-5", effort: "high" },
   checker: { model: "claude-opus-5-5", effort: "medium" },
+  autoApprove: "mid",
 };
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";

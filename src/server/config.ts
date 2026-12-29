@@ -1,6 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
-import { EFFORTS, type AgentSettings } from "../shared/protocol.js";
+import { AUTO_APPROVE_LEVELS, EFFORTS, type AgentSettings } from "../shared/protocol.js";
 
 const EnvSchema = z.object({
   HW_HOST: z.string().default("127.0.0.1"),
@@ -20,6 +20,7 @@ const EnvSchema = z.object({
   HW_WORKER_EFFORT: z.enum(EFFORTS).default("high"),
   HW_CHECKER_MODEL: z.string().min(1).default("claude-opus-5-5"),
   HW_CHECKER_EFFORT: z.enum(EFFORTS).default("medium"),
+  HW_AUTO_APPROVE: z.enum(AUTO_APPROVE_LEVELS).default("mid"),
 
   /** Chats whose agent process stays loaded; the least recently used idle one is closed (and resumed later). */
   HW_MAX_ACTIVE_CHATS: z.coerce.number().int().min(1).max(10).default(3),
@@ -100,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultSettings: {
       worker: { model: e.HW_WORKER_MODEL, effort: e.HW_WORKER_EFFORT },
       checker: { model: e.HW_CHECKER_MODEL, effort: e.HW_CHECKER_EFFORT },
+      autoApprove: e.HW_AUTO_APPROVE,
     },
     approvalTimeoutMs: e.HW_APPROVAL_TIMEOUT_MIN * 60_000,
     maxActiveChats: e.HW_MAX_ACTIVE_CHATS,

@@ -1,9 +1,16 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { CheckEntry, CheckStage, ClientEvent } from "../../shared/protocol";
+import { AUTO_APPROVE_LEVELS, type AutoApproveLevel, type CheckEntry, type CheckStage, type ClientEvent } from "../../shared/protocol";
 import { toolLabel } from "../toolLabel";
 
 type Filter = "all" | "attention";
+
+const AUTO_APPROVE_META: Record<AutoApproveLevel, { label: string; hint: string }> = {
+  none: { label: "None", hint: "Ask you before every checked action" },
+  low: { label: "Low", hint: "Auto-approve low-risk actions only" },
+  mid: { label: "Mid", hint: "Auto-approve low & medium-risk actions" },
+  high: { label: "High", hint: "Auto-approve up to high risk (denies & secrets still stop)" },
+};
 
 interface ChatLink {
   /** Chat titles by id; empty when there is only one chat, so no labels are shown. */
@@ -11,7 +18,19 @@ interface ChatLink {
   onOpenChat: (id: string) => void;
 }
 
-export const CheckerPanel = memo(function CheckerPanel({ checks, send, chatTitles, onOpenChat }: { checks: CheckEntry[]; send: (ev: ClientEvent) => boolean } & ChatLink) {
+export const CheckerPanel = memo(function CheckerPanel({
+  checks,
+  send,
+  autoApprove,
+  onAutoApprove,
+  chatTitles,
+  onOpenChat,
+}: {
+  checks: CheckEntry[];
+  send: (ev: ClientEvent) => boolean;
+  autoApprove: AutoApproveLevel;
+  onAutoApprove: (level: AutoApproveLevel) => void;
+} & ChatLink) {
   const [filter, setFilter] = useState<Filter>("all");
   const ordered = useMemo(() => {
     const list = [...checks].reverse();
@@ -41,6 +60,27 @@ export const CheckerPanel = memo(function CheckerPanel({ checks, send, chatTitle
             </button>
           ))}
         </div>
+      </div>
+      <div className="auto-approve-bar">
+        <div className="auto-approve-row">
+          <span className="auto-approve-label">Auto-approve</span>
+          <div className="seg seg-auto" role="radiogroup" aria-label="Auto-approve level">
+            {AUTO_APPROVE_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                role="radio"
+                aria-checked={autoApprove === lvl}
+                className={autoApprove === lvl ? `on lvl-${lvl}` : ""}
+                title={AUTO_APPROVE_META[lvl].hint}
+                onClick={() => autoApprove !== lvl && onAutoApprove(lvl)}
+              >
+                {AUTO_APPROVE_META[lvl].label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <span className="auto-approve-hint muted">{AUTO_APPROVE_META[autoApprove].hint}</span>
       </div>
       <div className="checker-stats">
         <Stat label="allowed" value={counts.allowed} tone="green" />
@@ -119,6 +159,7 @@ const CheckCard = memo(function CheckCard({
           <div className="check-tool">
             <span>{toolLabel(entry.tool)}</span>
             {entry.risk && <span className={`risk risk-${entry.risk}`}>{entry.risk}</span>}
+            {entry.overridden && <span className="tag tag-warn">override granted</span>}
           </div>
           <code className="check-summary">{entry.summary}</code>
         </div>
@@ -170,12 +211,33 @@ const CheckCard = memo(function CheckCard({
           <HoldToApprove onConfirm={() => send({ type: "approval", id: entry.id, decision: "allow" })} />
         </div>
       )}
+
+      {entry.status === "denied" && entry.overridable && (
+        <div className="approve-row override-row">
+          <span className="muted small">Always blocked — allow once?</span>
+          <HoldToApprove
+            variant="override"
+            label="Hold to allow once"
+            onConfirm={() => send({ type: "approval.override", id: entry.id })}
+          />
+        </div>
+      )}
     </motion.article>
   );
 });
 
 /** Approval needs a deliberate press-and-hold, so a stray tap or keystroke can't approve. */
-function HoldToApprove({ onConfirm }: { onConfirm: () => void }) {
+function HoldToApprove({
+  onConfirm,
+  label = "Hold to approve",
+  holdingLabel = "Keep holding...",
+  variant = "approve",
+}: {
+  onConfirm: () => void;
+  label?: string;
+  holdingLabel?: string;
+  variant?: "approve" | "override";
+}) {
   const HOLD_MS = 900;
   const [progress, setProgress] = useState(0);
   const raf = useRef<number>(0);
@@ -211,7 +273,8 @@ function HoldToApprove({ onConfirm }: { onConfirm: () => void }) {
 
   return (
     <button
-      className="btn btn-approve"
+      type="button"
+      className={`btn ${variant === "override" ? "btn-override" : "btn-approve"}`}
       onPointerDown={start}
       onPointerUp={cancel}
       onPointerLeave={cancel}
@@ -221,10 +284,10 @@ function HoldToApprove({ onConfirm }: { onConfirm: () => void }) {
         if ((e.key === " " || e.key === "Enter") && !e.repeat) start();
       }}
       onKeyUp={cancel}
-      aria-label="Hold to approve"
+      aria-label={label}
     >
       <span className="hold-fill" style={{ transform: `scaleX(${progress})` }} />
-      <span className="hold-label">{progress > 0 && progress < 1 ? "Keep holding..." : "Hold to approve"}</span>
+      <span className="hold-label">{progress > 0 && progress < 1 ? holdingLabel : label}</span>
     </button>
   );
 }

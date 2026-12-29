@@ -91,13 +91,13 @@ const EFFORT_HINT: Record<Effort, string> = {
 function ModelsTab({ settings }: { settings: AgentSettings }) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<keyof AgentSettings | null>(null);
+  const [saved, setSaved] = useState<"worker" | "checker" | null>(null);
 
   useEffect(() => {
     api.get<SettingsInfo>("/api/settings").then(setInfo, (e: Error) => setError(e.message));
   }, []);
 
-  async function change(role: keyof AgentSettings, patch: Partial<AgentChoice>) {
+  async function change(role: "worker" | "checker", patch: Partial<AgentChoice>) {
     setError(null);
     try {
       await api.post("/api/settings", { ...settings, [role]: { ...settings[role], ...patch } });

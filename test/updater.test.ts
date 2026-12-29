@@ -36,6 +36,7 @@ const fakeSettings = {
   get: () => ({
     worker: { model: "claude-opus-5-5", effort: "high" as const },
     checker: { model: "claude-opus-5-5", effort: "medium" as const },
+    autoApprove: "mid" as const,
   }),
 } as unknown as SettingsStore;
 

@@ -60,6 +60,8 @@ const secrets = new SecretVault(hub, audit, {
 });
 const policyContext = {
   protectedDirs,
+  // Credential/auth directories that can never be overridden, even once.
+  hardProtectedDirs: ["/etc/homewarden", config.claudeConfigDir],
   homeDir: os.homedir(),
   workDir: config.workspaceDir,
   // Read on every check, so a new seal or an unseal applies to the next tool call.
@@ -67,7 +69,9 @@ const policyContext = {
     return secrets.sealedPaths();
   },
 };
-const gate = new Gate(hub, checker, audit, policyContext, config.approvalTimeoutMs);
+const gate = new Gate(hub, checker, audit, policyContext, config.approvalTimeoutMs, {
+  getAutoApprove: () => settings.get().autoApprove,
+});
 const addDoc = (change: DocChange) => hub.addDoc(secrets.redactDoc(change));
 // Sealed files never show up in Live documents: after the value expires nothing could hide it.
 const docs = new DocTracker(addDoc, (file) => isProtected(file) || secrets.isSealed(file));
@@ -141,6 +145,7 @@ const ClientEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("conversation.rename"), id: ConversationId, title: z.string().min(1).max(LIMITS.titleChars * 2) }),
   z.object({ type: z.literal("conversation.delete"), id: ConversationId }),
   z.object({ type: z.literal("approval"), id: z.string().uuid(), decision: z.enum(["allow", "deny"]) }),
+  z.object({ type: z.literal("approval.override"), id: z.string().uuid() }),
   z.object({
     type: z.literal("question.answer"),
     conversationId: ConversationId,
@@ -158,6 +163,8 @@ const ClientEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.enum(["secret.skip", "secret.forget"]), conversationId: ConversationId, id: z.string().uuid() }),
   z.object({ type: z.literal("doc.close"), path: z.string().min(1).max(LIMITS.pathChars) }),
   z.object({ type: z.literal("docs.clear") }),
+  z.object({ type: z.literal("terminal.close"), connection: z.string().min(1).max(LIMITS.connectionChars) }),
+  z.object({ type: z.literal("terminals.clear") }),
 ]);
 
 app.register(async (scope) => {
@@ -214,6 +221,21 @@ app.register(async (scope) => {
               audit.append({ event: "approval", id: ev.id, decision: ev.decision, by: device });
             }
             break;
+          case "approval.override": {
+            const granted = gate.overrideDenied(ev.id);
+            if (granted) {
+              audit.append({
+                event: "approval.override",
+                id: ev.id,
+                conversation: granted.conversationId,
+                tool: granted.toolName,
+                summary: granted.summary,
+                by: device,
+              });
+              worker.notifyOverride(granted.conversationId, granted.toolName, granted.summary);
+            }
+            break;
+          }
           case "question.answer":
             if (gate.answerQuestion(ev.conversationId, ev.id, ev.answers)) {
               audit.append({ event: "question.answer", conversation: ev.conversationId, skipped: ev.answers === null, by: device });
@@ -241,6 +263,12 @@ app.register(async (scope) => {
             break;
           case "docs.clear":
             hub.clearDocs();
+            break;
+          case "terminal.close":
+            hub.closeTerminal(ev.connection);
+            break;
+          case "terminals.clear":
+            hub.clearTerminals();
             break;
         }
       });
